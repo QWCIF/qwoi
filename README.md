@@ -8,7 +8,8 @@
 
 I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**（`<题目名>.in` / `<题目名>.out`）都支持，
 在 `meta.yml` 里用 `io:` 选择。赛制用 `judge_mode:` 选择：**oi**（默认，跑满全部测试点、
-按点给分）、**ioi**（跑满 + 按 `subtasks` 子任务整体计分）、**acm**（遇到第一个非 AC 即停）。
+按点给分）、**ioi**（跑满 + 按 `subtasks` 子任务计分）、**acm**（遇到第一个非 AC 即停）。
+子任务内部默认**按通过的测试点比例给分**（过 k/n 个点拿 k/n 的分），也可以切标准 IOI 的捆绑式。
 
 [OJ客户端开发者从此处开始阅读](#jump)
 
@@ -206,7 +207,8 @@ python scripts/run_tests.py --help
 | `io_name` | str | 文件模式的题目文件名（不含扩展名），缺省 = `task` 名小写 | — |
 | `judge_mode` | str | `oi`（默认）/ `ioi`（子任务计分）/ `acm`（遇第一个非 AC 即停） | `DEFAULT_JUDGE_MODE = "oi"` |
 | `stop_on_first` | bool | `judge_mode` 的等价单键写法：`true` = ACM，`false` = 跑满 | `false` |
-| `subtasks` | list | IOI 子任务定义，定义后自动按子任务整体计分（见[子任务](#子任务subtasks)） | — |
+| `subtasks` | list | 子任务定义，定义后自动按子任务计分（见[子任务](#子任务subtasks)） | — |
+| `subtask_mode` | str | 子任务内计分方式：`per_test`（按测试点比例）/ `bundle`（全过才给） | `"per_test"` |
 | `limits` | dict | 按语言分组的上述数值键 | — |
 
 > 数值项都不接受负数语义上的特殊含义，`0` 只对 `fsize_mb` / `nproc` 表示“不设限”；
@@ -290,9 +292,10 @@ subtasks:
     tests: ["3", "4", "5"]
 ```
 
-子任务内**所有**用例都 AC 才拿该子任务满分，否则该子任务 0 分。上面的例子中
-用例 2 错、其余全对 → `score = 70.0`。写了 `subtasks` 会自动跑满全部测试点。
-细节见[子任务（subtasks）](#子任务subtasks)。
+默认按测试点比例给分：子任务 1 有 2 个点、值 30 分，过 1 个得 15 分。
+上面的例子中用例 2 错、其余全对 → `score = 85.0`（子任务 1 拿 1/2，子任务 2 满分）。
+写了 `subtasks` 会自动跑满全部测试点。想用标准 IOI 的「全过才给分」，加
+`subtask_mode: bundle`。细节见[子任务（subtasks）](#子任务subtasks)。
 
 ### 示例 7：ACM 赛制（遇错即停，省时间）
 
@@ -366,12 +369,18 @@ compare: line_by_line
 
 ## 子任务（subtasks）
 
-标准 IOI 计分：**一个子任务里的所有测试点必须全过，才能拿到该子任务的全部分数**。
 在 `meta.yml` 里写 `subtasks` 即可，评测器会自动切到 `ioi` 赛制并跑满全部测试点。
+子任务内部有两种给分方式，用 `subtask_mode` 选择：
+
+| `subtask_mode` | 规则 | 例子（子任务 30 分 / 2 个测试点） |
+| --- | --- | --- |
+| `per_test`（默认） | 按通过的测试点比例给分 | 过 1 个点 → 15 分；全过 → 30 分 |
+| `bundle` | 标准 IOI 捆绑：全部 AC 才给满分，否则 0 分 | 过 1 个点 → 0 分；全过 → 30 分 |
 
 ```yaml
 points: 100              # 建议等于各子任务 points 之和
 compare: line_by_line
+# subtask_mode: per_test # 默认；改成 bundle 就是标准 IOI 捆绑式
 subtasks:
   - id: 1                # 可省略，默认按顺序编号
     points: 30
@@ -381,27 +390,28 @@ subtasks:
     tests: ["3", "4", "5"]
 ```
 
-计分行为：
+默认 `per_test` 下的计分：
 
 | 场景 | 结果 |
 | --- | --- |
-| 5 个点全对 | `score = 100.0`，两个子任务都 `AC` |
-| 用例 2 错、其余全对 | `score = 70.0`：子任务 1 归零，子任务 2 满分 |
-| 用例 4 错、其余全对 | `score = 30.0`：子任务 1 满分，子任务 2 归零 |
+| 5 个点全对 | `score = 100.0` |
+| 用例 2 错、其余全对 | `score = 85.0`：子任务 1 过 1/2 → 15，子任务 2 拿满 70 |
+| 用例 4 错、其余全对 | `score = 76.67`：子任务 1 拿满 30，子任务 2 过 2/3 → 46.67 |
 | 用例 5 没被任何子任务覆盖 | 照跑、照报，但**不计分**，`warnings` 会提示 |
+
+同一套数据加 `subtask_mode: bundle` 后，前两种场景分别变成 `70.0` 和 `30.0`。
 
 `result.json` 里多出 `subtasks[]`，形如：
 
 ```json
 "subtasks": [
-  { "id": 1, "points": 30.0, "score": 0.0,  "verdict": "WA", "tests": ["1", "2"] },
-  { "id": 2, "points": 70.0, "score": 70.0, "verdict": "AC", "tests": ["3", "4", "5"] }
+  { "id": 1, "points": 30.0, "score": 15.0, "verdict": "WA", "passed": 1, "total": 2, "tests": ["1", "2"] },
+  { "id": 2, "points": 70.0, "score": 70.0, "verdict": "AC", "passed": 3, "total": 3, "tests": ["3", "4", "5"] }
 ]
 ```
 
-每个测试点条目会带上 `"subtask": 1` 方便前端分组；`ioi` 赛制下逐点 `score` 恒为 0，
-分数只记在子任务上。
-
+每个测试点条目会带上 `"subtask": 1` 方便前端分组；子任务模式下逐点 `score` 恒为 0，
+分数只记在子任务上（`subtasks[].score`，`passed` / `total` 是子任务内的过点数）。
 规则细节：
 
 - `tests` 里的名字支持 `fnmatch` 通配符，如 `"1*"`、`"[12]"`、`"*"`。
@@ -410,7 +420,7 @@ subtasks:
   不一致，都会写进 `warnings`，评测照常进行。
 - 子任务之间没有依赖关系（IOI 本身也没有），各自独立结算。
 - `subtasks` 只支持题目级（全局），不支持按语言分别定义；语言差异用 `limits.<lang>` 表达。
-- 想要「按测试点给部分分」的旧行为，不要写 `subtasks`，`judge_mode` 保持默认 `oi` 即可。
+- 不写 `subtasks` 时是全局按点计分（`judge_mode: oi`）；写了 `subtasks` 就按子任务权重计分。
 
 > 也可以把一个子任务的所有测试点合并成一个大 `.in`/`.ans` 来"模拟"子任务，但那样
 > 会丢掉部分分、出错时也不好定位。评测器已经原生支持 `subtasks`，推荐直接用。
@@ -560,7 +570,7 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 
 > 计分与赛制：`verdict` 只表示“第一个非 AC 用例的失败类型”，得分看 `score`、`tests[]`
 > 和 `subtasks[]`。默认 `oi` 跑满全部测试点（5 个点错 1 个 → `score = 80.0`）；
-> 写了 `subtasks` 按子任务整体计分；`judge_mode: acm` 才会遇错即停。
+> 写了 `subtasks` 按子任务计分（默认按通过的测试点比例）；`judge_mode: acm` 才会遇错即停。
 
 ### verdict 一览
 
@@ -925,6 +935,7 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
   "io_name": "",
   "judge_mode": "oi",
   "subtasks": [],
+  "subtask_mode": "per_test",
   "problem_dir": "problems/TEST",
   "limits": {
     "tle_ms": 1000,
@@ -949,7 +960,8 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | `warnings` | 降级信息（如 `unshare` 不可用原因） |
 | `io` / `io_name` | 本次生效的 I/O 模式；文件模式下 `io_name` 是题目文件名 |
 | `judge_mode` | `oi`（默认，跑满按点计分）/ `ioi`（子任务计分）/ `acm`（遇错即停） |
-| `subtasks[]` | 子任务计分结果（`ioi` 时非空）：`id` / `points` / `score` / `verdict` / `tests` |
+| `subtask_mode` | 子任务内计分方式：`per_test` / `bundle` |
+| `subtasks[]` | 子任务计分结果（`ioi` 时非空）：`id` / `points` / `score` / `verdict` / `passed` / `total` / `tests` |
 | `tests[].subtask` | 该测试点所属的子任务 id（仅 `ioi` 模式） |
 | `problem_dir` | 实际使用的题目目录（语言目录或共用目录） |
 | `limits` | **本次实际生效**的限制与比对模式，便于核对配置优先级 |
@@ -959,8 +971,9 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 - **按点计分**（默认 `oi`）：`per_test_score = points / 用例数`，`score` 为已通过用例
   的分数之和；总分用未舍入的分值累加后再保留两位（100 分 3 个用例全对是 `100.0`
   而不是 `99.99`）。
-- **子任务计分**（`ioi`）：子任务内全部用例 AC 才拿该子任务满分，`score` 为各子任务
-  得分之和；逐点 `score` 恒为 0，分数看 `subtasks[]`。
+- **子任务计分**（`ioi`）：每个子任务有自己的分值，`score` 为各子任务得分之和。
+  子任务内部默认 `per_test`（过 k/n 个点拿 `points × k / n`），`subtask_mode: bundle`
+  则是全过才拿满分；逐点 `score` 恒为 0，分数看 `subtasks[]`。
 - **ACM**（`acm`）：遇第一个非 AC 用例即停，只结算已跑的测试点。
 
 `verdict` 始终取**第一个**非 AC 用例的判定（全 AC 则为 `AC`）。
@@ -974,7 +987,7 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | 空 `.ans` + 不输出的程序 → `AC` | `line_by_line`/`normalize` 会把空答案和空输出都规整为空列表。写调试用例时故意为之即可，正式题务必填答案 |
 | `.ans` 缺失 → 按空答案比对 | 不报错，避免用例未准备好时整体 IE |
 | 一个用例失败即中止 | 只在 `judge_mode: acm` 时；默认跑满全部测试点 |
-| 子任务内错一个点 → 该子任务 0 分 | IOI 规则：子任务整体结算，子任务内部没有部分分 |
+| 子任务内错一个点 | 默认 `per_test` 按过点数比例给分；`subtask_mode: bundle` 才是全过才给 |
 | Java / .NET / Go / Node 不受 `RLIMIT_AS` 约束 | 这些运行时启动就要预留数 GB 虚拟地址空间，改为 `-Xmx` / `DOTNET_GCHeapHardLimit` / `GOMEMLIMIT` / `--max-old-space-size`；Go 的是软限制，可能压不住 |
 | `sleep` 也会 `TLE` | wall clock 判定生效，不再只看 CPU |
 | 内存超限是 `MLE` 而非 `RE` | 通过 stderr 特征识别 `bad_alloc`/`MemoryError`，且要求进程非正常退出；正常退出只在 stderr 里提到这些词不会被误判 |
@@ -1111,8 +1124,9 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | `io: file` + 不写 `.out` 的程序 | `WA`，`warnings` 有“未生成输出文件” |
 | 默认（`oi`）+ 第 2 个点错 | 5 个点全跑，`score = 80.0`，`verdict = WA`，`tests[]` 完整 |
 | `judge_mode: acm` + 第 2 个点错 | 跑 2 个点即停（1 AC + 1 WA），`score = 20.0` |
-| `subtasks`（30/70）+ 用例 2 错 | 跑满 5 个点，`score = 70.0`，子任务 1 归零 |
-| `subtasks`（30/70）+ 用例 4 错 | 跑满 5 个点，`score = 30.0`，子任务 2 归零 |
+| `subtasks` A(30/2 点) + 用例 2 错（默认 `per_test`） | 跑满 5 个点，`score = 85.0`（A 拿 15 + B 拿 70） |
+| `subtasks` A(30/2 点) + 用例 4 错（默认 `per_test`） | 跑满 5 个点，`score = 76.67`（A 30 + B 46.67） |
+| 同上两个场景 + `subtask_mode: bundle` | 分别是 `70.0` 和 `30.0`（对应子任务归零） |
 | 子任务引用了不存在的用例 | 写 `warnings` 并忽略该名字 |
 | 子任务总分与 `points` 不一致 | 以子任务总和为 `total_score`，写 `warnings` |
 | 有测试点没被任何子任务覆盖 | 照跑照报但不计分，写 `warnings` |

@@ -296,3 +296,8 @@ DEFAULT_JUDGE_MODE = "oi"
 
 # 兜底：judge_mode 缺省时是否遇错即停。与 DEFAULT_JUDGE_MODE 保持一致。
 DEFAULT_STOP_ON_FIRST = False
+
+# 子任务（subtasks）内部怎么给分：
+#   per_test = 按测试点比例给分：子任务有 n 个点、拿 k 个 AC，得 points * k / n（默认）
+#   bundle   = 捆绑式（标准 IOI）：子任务内全部 AC 才拿满分，否则 0 分
+DEFAULT_SUBTASK_MODE = "per_test"

@@ -46,6 +46,7 @@ from lang_spec import (  # noqa: E402
     DEFAULT_IO,
     DEFAULT_JUDGE_MODE,
     DEFAULT_STOP_ON_FIRST,
+    DEFAULT_SUBTASK_MODE,
 )
 
 # 安全字符校验正则
@@ -313,6 +314,7 @@ def load_meta(problem_dir: str, lang: str) -> dict:
         "io_name": "",
         "judge_mode": DEFAULT_JUDGE_MODE,
         "stop_on_first": DEFAULT_STOP_ON_FIRST,
+        "subtask_mode": DEFAULT_SUBTASK_MODE,
         "subtasks_raw": None,
     }
 
@@ -390,6 +392,19 @@ def load_meta(problem_dir: str, lang: str) -> dict:
     if meta["subtasks_raw"] and meta["judge_mode"] != "ioi":
         meta["judge_mode"] = "ioi"
 
+    # 子任务内部计分方式：per_test（按测试点比例，默认）/ bundle（全过才给）
+    st_mode = _resolve(cfg, lang, "subtask_mode", None)
+    if st_mode is None:
+        st_mode = _resolve(cfg, lang, "subtask_scoring", DEFAULT_SUBTASK_MODE)
+    st_mode = str(st_mode).strip().lower() if st_mode is not None else DEFAULT_SUBTASK_MODE
+    if st_mode in ("per_test", "per-test", "pertest", "point", "points", "partial", "step"):
+        st_mode = "per_test"
+    elif st_mode in ("bundle", "bundled", "all", "group", "ioi", "acm"):
+        st_mode = "bundle"
+    else:
+        st_mode = DEFAULT_SUBTASK_MODE
+    meta["subtask_mode"] = st_mode
+
     return meta
 
 
@@ -408,7 +423,9 @@ def _parse_subtasks(raw, test_files, total_points):
             points: 70
             tests: ["3", "4", "5"]
 
-    计分规则：子任务内**所有**用例都 AC 才拿该子任务满分，否则 0 分。
+    计分规则由 meta.yml 的 subtask_mode 决定：
+      per_test（默认）：按通过的测试点比例给分，过 k/n 个点拿 points * k / n
+      bundle：子任务内**所有**用例都 AC 才拿该子任务满分，否则 0 分
     """
     warnings = []
     if not raw:
@@ -750,6 +767,7 @@ def judge(
         "warnings": [],
         "limits": {},
         "subtasks": [],
+        "subtask_mode": DEFAULT_SUBTASK_MODE,
         "io": DEFAULT_IO,
         "io_name": "",
         "judge_mode": DEFAULT_JUDGE_MODE,
@@ -817,9 +835,11 @@ def judge(
         io_name = task.lower()
     stop_on_first = meta["stop_on_first"]
     judge_mode = meta["judge_mode"]
+    subtask_mode = meta["subtask_mode"]
     result["io"] = io_mode
     result["io_name"] = io_name if io_mode == "file" else ""
     result["judge_mode"] = judge_mode
+    result["subtask_mode"] = subtask_mode
 
     # 断网检测
     if not use_network:
@@ -985,16 +1005,25 @@ def judge(
 
         # 计分
         if subtasks:
-            # IOI：子任务内全部用例 AC 才拿该子任务满分，否则 0 分
             sub_results = []
             for st in subtasks:
-                passed = all(test_verdicts.get(n) == "AC" for n in st["tests"])
+                names = st["tests"]
+                n = len(names)
+                passed = sum(1 for t in names if test_verdicts.get(t) == "AC")
+                if subtask_mode == "bundle":
+                    # 捆绑式（标准 IOI）：子任务内全部 AC 才拿满分，否则 0 分
+                    sc = round(st["points"], 2) if n and passed == n else 0.0
+                else:
+                    # per_test：按测试点比例，过 k/n 个点拿 k/n 的分数
+                    sc = round(st["points"] * passed / n, 2) if n else 0.0
                 sub_results.append({
                     "id": st["id"],
                     "points": round(st["points"], 2),
-                    "score": round(st["points"], 2) if passed else 0.0,
-                    "verdict": "AC" if passed else "WA",
-                    "tests": st["tests"],
+                    "score": sc,
+                    "verdict": "AC" if n and passed == n else "WA",
+                    "passed": passed,
+                    "total": n,
+                    "tests": names,
                 })
             result["subtasks"] = sub_results
             result["score"] = round(sum(x["score"] for x in sub_results), 2)
