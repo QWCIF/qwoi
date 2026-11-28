@@ -7,8 +7,8 @@
 **Go**、**JavaScript (Node.js)**、**C# (.NET)**、**PHP**、**Ruby**。
 
 I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**（`<题目名>.in` / `<题目名>.out`）都支持，
-在 `meta.yml` 里用 `io:` 选择。赛制可选 **ACM**（遇到第一个非 AC 即停）或 **OI**
-（跑满全部测试点、按测试点给部分分），用 `judge_mode:` 选择。
+在 `meta.yml` 里用 `io:` 选择。赛制用 `judge_mode:` 选择：**oi**（默认，跑满全部测试点、
+按点给分）、**ioi**（跑满 + 按 `subtasks` 子任务整体计分）、**acm**（遇到第一个非 AC 即停）。
 
 [OJ客户端开发者从此处开始阅读](#jump)
 
@@ -32,8 +32,7 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 │       └── tests/
 ├── scripts/
 │   ├── run_tests.py              # 评测器 CLI
-│   ├── lang_spec.py              # 语言配置：编译/运行命令 + 语言级默认限制
-│   └── sandbox.py                # （历史遗留，未接入评测流程）
+│   └── lang_spec.py              # 语言配置：编译/运行命令 + 语言级默认限制
 └── out/result.json               # 本地运行时的默认结果路径（已被 .gitignore 忽略）
 ```
 
@@ -53,8 +52,8 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 4. **编译**：按 `lang_spec.SUPPORTED[lang]["compile_cmd"]` 执行（C/C++ 用 gcc/g++，
    Java 用 javac，C# 用 dotnet build，Rust 用 rustc，Go 用 go build，
    Python/PHP/Ruby/Node 只做语法检查）。
-5. **逐用例运行**：把 `tests/*.in` 按文件名字典序跑；ACM 赛制遇到第一个非 AC 即停，
-   OI 赛制跑满全部测试点。输入按 `io:` 喂给 stdin 或写成 `<io_name>.in`。
+5. **逐用例运行**：把 `tests/*.in` 按文件名字典序跑满（默认）；只有 `judge_mode: acm`
+   才会遇到第一个非 AC 即停。输入按 `io:` 喂给 stdin 或写成 `<io_name>.in`。
 6. **判定**：退出码 / 信号 / 实测耗时 / 内存报错特征 → `AC / WA / TLE / MLE / RE / CE / IE`。
 7. **输出**：写 `result.json` 并打印到 stdout。
 
@@ -205,8 +204,9 @@ python scripts/run_tests.py --help
 | `compare` | str | 比对模式：`full` / `normalize` / `line_by_line` / `token` | `DEFAULT_COMPARE = "normalize"` |
 | `io` | str | I/O 模式：`stdio`（标准输入输出）/ `file`（OI 式文件读写） | `DEFAULT_IO = "stdio"` |
 | `io_name` | str | 文件模式的题目文件名（不含扩展名），缺省 = `task` 名小写 | — |
-| `judge_mode` | str | `acm`（遇第一个非 AC 即停）/ `oi`（跑满全部测试点、按点给分） | `acm` |
-| `stop_on_first` | bool | `judge_mode` 的等价单键写法，`false` 即 OI 赛制 | `true` |
+| `judge_mode` | str | `oi`（默认）/ `ioi`（子任务计分）/ `acm`（遇第一个非 AC 即停） | `DEFAULT_JUDGE_MODE = "oi"` |
+| `stop_on_first` | bool | `judge_mode` 的等价单键写法：`true` = ACM，`false` = 跑满 | `false` |
+| `subtasks` | list | IOI 子任务定义，定义后自动按子任务整体计分（见[子任务](#子任务subtasks)） | — |
 | `limits` | dict | 按语言分组的上述数值键 | — |
 
 > 数值项都不接受负数语义上的特殊含义，`0` 只对 `fsize_mb` / `nproc` 表示“不设限”；
@@ -276,20 +276,36 @@ compare: line_by_line
   并在 `warnings` 里提示（避免“没写文件”被静默当成 0 分 WA 而查不出原因）。
 - `io: stdio`（默认）就是常规的标准输入输出，程序从 stdin 读、往 stdout 写。
 
-### 示例 6：OI 赛制（跑满所有测试点、按点给分）
+### 示例 6：IOI 子任务计分
 
 ```yaml
 points: 100
-judge_mode: oi    # 等价于 stop_on_first: false
+compare: line_by_line
+subtasks:
+  - id: 1
+    points: 30
+    tests: ["1", "2"]        # 用例基名（不含 .in），支持通配符 "1*"
+  - id: 2
+    points: 70
+    tests: ["3", "4", "5"]
+```
+
+子任务内**所有**用例都 AC 才拿该子任务满分，否则该子任务 0 分。上面的例子中
+用例 2 错、其余全对 → `score = 70.0`。写了 `subtasks` 会自动跑满全部测试点。
+细节见[子任务（subtasks）](#子任务subtasks)。
+
+### 示例 7：ACM 赛制（遇错即停，省时间）
+
+```yaml
+points: 100
+judge_mode: acm     # 等价于 stop_on_first: true
 compare: line_by_line
 ```
 
-默认的 ACM 赛制遇到第一个非 AC 用例就停（省时间）；切成 `oi` 后会跑完所有测试点，
-每个测试点单独计分，例如 5 个点错 1 个 → `score = 80.0`、`verdict` 仍是 `WA`
-（`verdict` 取**第一个**非 AC 用例的判定，`tests[]` 里能看到完整的逐点结果）。
+默认已经是 `oi`（跑满全部测试点、按点给分，5 个点错 1 个 → `score = 80.0`）。
+只有在题目里显式写 `acm` 才会遇错即停，适合本地调试时省时间，不建议用于正式比赛。
 
-> `judge_mode` 和 `stop_on_first` 都支持按语言分别指定，
-> 例如 `stop_on_first: {py: false, cpp: true}`。
+> `judge_mode` / `stop_on_first` 都支持按语言分别指定，例如 `stop_on_first: {py: true}`。
 
 ### 语言配置（`scripts/lang_spec.py`）
 
@@ -348,6 +364,59 @@ compare: line_by_line
 
 ---
 
+## 子任务（subtasks）
+
+标准 IOI 计分：**一个子任务里的所有测试点必须全过，才能拿到该子任务的全部分数**。
+在 `meta.yml` 里写 `subtasks` 即可，评测器会自动切到 `ioi` 赛制并跑满全部测试点。
+
+```yaml
+points: 100              # 建议等于各子任务 points 之和
+compare: line_by_line
+subtasks:
+  - id: 1                # 可省略，默认按顺序编号
+    points: 30
+    tests: ["1", "2"]    # 用例基名（不含 .in）
+  - id: 2
+    points: 70
+    tests: ["3", "4", "5"]
+```
+
+计分行为：
+
+| 场景 | 结果 |
+| --- | --- |
+| 5 个点全对 | `score = 100.0`，两个子任务都 `AC` |
+| 用例 2 错、其余全对 | `score = 70.0`：子任务 1 归零，子任务 2 满分 |
+| 用例 4 错、其余全对 | `score = 30.0`：子任务 1 满分，子任务 2 归零 |
+| 用例 5 没被任何子任务覆盖 | 照跑、照报，但**不计分**，`warnings` 会提示 |
+
+`result.json` 里多出 `subtasks[]`，形如：
+
+```json
+"subtasks": [
+  { "id": 1, "points": 30.0, "score": 0.0,  "verdict": "WA", "tests": ["1", "2"] },
+  { "id": 2, "points": 70.0, "score": 70.0, "verdict": "AC", "tests": ["3", "4", "5"] }
+]
+```
+
+每个测试点条目会带上 `"subtask": 1` 方便前端分组；`ioi` 赛制下逐点 `score` 恒为 0，
+分数只记在子任务上。
+
+规则细节：
+
+- `tests` 里的名字支持 `fnmatch` 通配符，如 `"1*"`、`"[12]"`、`"*"`。
+- `points` 可省略；省略时把「总分 − 其他子任务已占分数」在缺省项之间平分。
+- 引用了不存在的用例、用例被多个子任务重复引用、用例未覆盖、子任务总分与 `points`
+  不一致，都会写进 `warnings`，评测照常进行。
+- 子任务之间没有依赖关系（IOI 本身也没有），各自独立结算。
+- `subtasks` 只支持题目级（全局），不支持按语言分别定义；语言差异用 `limits.<lang>` 表达。
+- 想要「按测试点给部分分」的旧行为，不要写 `subtasks`，`judge_mode` 保持默认 `oi` 即可。
+
+> 也可以把一个子任务的所有测试点合并成一个大 `.in`/`.ans` 来"模拟"子任务，但那样
+> 会丢掉部分分、出错时也不好定位。评测器已经原生支持 `subtasks`，推荐直接用。
+
+---
+
 ## 新增一道题
 
 下面以题目 `SUM`（读入 `n` 和 `n` 个整数，输出它们的和）为例，走一遍完整流程。
@@ -397,8 +466,8 @@ printf '0\n'            > problems/SUM/tests/2.ans
 - 只看 `*.in`，同名 `.ans` 是期望输出（**缺失 = 空答案**，容易误判 `AC`，正式题务必建）。
 - 用例顺序是 **文件名字典序**（`sorted()`），所以 `1, 10, 2, 3` 会按 `1, 10, 2, 3` 执行。
   想按数字顺序就补零：`01.in` `02.in` `10.in`；文件后缀不是 `.in` 的会被忽略。
-- 默认（ACM 赛制）遇到第一个非 `AC` 用例就停，后面的不跑、不计分；
-  想跑满全部测试点、按点给分，用 `judge_mode: oi`（见[示例 6](#示例-6oi-赛制跑满所有测试点按点给分)）。
+- 默认跑满全部测试点、按点给分；要标准 IOI 子任务计分就写 `subtasks`；
+  只有想省时间时才写 `judge_mode: acm`（遇错即停）。
 - 每题至少一个 `.in`，否则 `IE: 没有找到测试用例`。
 
 ### 3. 写 `meta.yml`（可选）
@@ -480,7 +549,8 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 - [ ] 用例名位数统一（`01/02/10`），避免字典序打乱顺序
 - [ ] `meta.yml` 里的语言键与 `SUPPORTED` 一致（`cpp` / `cpp14` / `c` / `java`…，不是 `c++`）
 - [ ] 用了 `io: file` 的话，程序的读写文件名与 `io_name` 一致
-- [ ] 需要部分分就写 `judge_mode: oi`，否则第一个错点之后不再评测
+- [ ] 要按子任务给部分分就写 `subtasks`，且各子任务 `points` 之和与 `points` 一致
+- [ ] 只在本地调试、想省时间时才写 `judge_mode: acm`
 - [ ] 本地用错误答案跑出过 `WA`，确认判题真的在检查输出
 - [ ] 本地 `limits` 回显与预期一致；CI 上再跑一次确认（本地没有 `unshare` 时是降级模式）
 
@@ -488,9 +558,9 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 
 ## 判定结果<a id="jump"></a>
 
-> 计分与赛制：`verdict` 只表示“第一个非 AC 用例的失败类型”，具体得了多少分看 `score`
-> 与 `tests[]`。`judge_mode: oi` 会跑满全部测试点，例如 5 个点错 1 个 → `verdict = WA`、
-> `score = 80.0`。
+> 计分与赛制：`verdict` 只表示“第一个非 AC 用例的失败类型”，得分看 `score`、`tests[]`
+> 和 `subtasks[]`。默认 `oi` 跑满全部测试点（5 个点错 1 个 → `score = 80.0`）；
+> 写了 `subtasks` 按子任务整体计分；`judge_mode: acm` 才会遇错即停。
 
 ### verdict 一览
 
@@ -518,7 +588,7 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 | TLE | `TLE` | `SIGXCPU`/`SIGALRM`，或 wall clock 超过 `tle_ms` |
 | MLE | `MLE` | `SIGKILL`，或非正常退出且 stderr 命中 `bad_alloc`/`MemoryError` 等特征 |
 | OLE | **无** | 没有输出上限：写 64 MB 也只会判 `WA`（实测 90 ms）。需要 OLE 时要自行改读循环加计数 |
-| PC | **无** | 部分分只体现在 `score`（如 4 例 90 分错 1 例 → `score=22.5`），`verdict` 仍是 `WA`；默认 ACM 赛制遇首个失败用例即停，要跑满全部点用 `judge_mode: oi` |
+| PC | **无** | 部分分只体现在 `score`（如 4 例 90 分错 1 例 → `score=22.5`），`verdict` 仍是 `WA`；标准 IOI 子任务部分分用 `subtasks` |
 | UKE | **无** | 用 `IE` 代替：评测侧故障（题目/用例目录缺失、语言不支持、编译流程异常、缺工具链等）一律 `IE` |
 
 反过来，`IE` 是洛谷没有的状态，用来区分“选手的错”和“评测器/题目配置的错”。
@@ -853,7 +923,8 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
   "warnings": [],
   "io": "stdio",
   "io_name": "",
-  "judge_mode": "acm",
+  "judge_mode": "oi",
+  "subtasks": [],
   "problem_dir": "problems/TEST",
   "limits": {
     "tle_ms": 1000,
@@ -877,14 +948,22 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | `network_disabled` | 本次是否真的断网 |
 | `warnings` | 降级信息（如 `unshare` 不可用原因） |
 | `io` / `io_name` | 本次生效的 I/O 模式；文件模式下 `io_name` 是题目文件名 |
-| `judge_mode` | `acm`（遇错即停）/ `oi`（跑满全部测试点） |
+| `judge_mode` | `oi`（默认，跑满按点计分）/ `ioi`（子任务计分）/ `acm`（遇错即停） |
+| `subtasks[]` | 子任务计分结果（`ioi` 时非空）：`id` / `points` / `score` / `verdict` / `tests` |
+| `tests[].subtask` | 该测试点所属的子任务 id（仅 `ioi` 模式） |
 | `problem_dir` | 实际使用的题目目录（语言目录或共用目录） |
 | `limits` | **本次实际生效**的限制与比对模式，便于核对配置优先级 |
 
-计分规则：`per_test_score = points / 用例数`，`score` 为已通过用例的分数之和
-（总分用未舍入的分值累加后再保留两位，100 分 3 个用例全对是 `100.0` 而不是 `99.99`）。
-ACM 赛制遇到第一个非 AC 用例即停止；OI 赛制（`judge_mode: oi`）跑满全部测试点。
-`verdict` 始终取**第一个**非 AC 用例的判定，逐点结果看 `tests[]`。
+计分规则：
+
+- **按点计分**（默认 `oi`）：`per_test_score = points / 用例数`，`score` 为已通过用例
+  的分数之和；总分用未舍入的分值累加后再保留两位（100 分 3 个用例全对是 `100.0`
+  而不是 `99.99`）。
+- **子任务计分**（`ioi`）：子任务内全部用例 AC 才拿该子任务满分，`score` 为各子任务
+  得分之和；逐点 `score` 恒为 0，分数看 `subtasks[]`。
+- **ACM**（`acm`）：遇第一个非 AC 用例即停，只结算已跑的测试点。
+
+`verdict` 始终取**第一个**非 AC 用例的判定（全 AC 则为 `AC`）。
 
 ---
 
@@ -894,7 +973,8 @@ ACM 赛制遇到第一个非 AC 用例即停止；OI 赛制（`judge_mode: oi`�
 | --- | --- |
 | 空 `.ans` + 不输出的程序 → `AC` | `line_by_line`/`normalize` 会把空答案和空输出都规整为空列表。写调试用例时故意为之即可，正式题务必填答案 |
 | `.ans` 缺失 → 按空答案比对 | 不报错，避免用例未准备好时整体 IE |
-| 一个用例失败即中止 | 默认 ACM 赛制；需要跑满全部测试点用 `judge_mode: oi` |
+| 一个用例失败即中止 | 只在 `judge_mode: acm` 时；默认跑满全部测试点 |
+| 子任务内错一个点 → 该子任务 0 分 | IOI 规则：子任务整体结算，子任务内部没有部分分 |
 | Java / .NET / Go / Node 不受 `RLIMIT_AS` 约束 | 这些运行时启动就要预留数 GB 虚拟地址空间，改为 `-Xmx` / `DOTNET_GCHeapHardLimit` / `GOMEMLIMIT` / `--max-old-space-size`；Go 的是软限制，可能压不住 |
 | `sleep` 也会 `TLE` | wall clock 判定生效，不再只看 CPU |
 | 内存超限是 `MLE` 而非 `RE` | 通过 stderr 特征识别 `bad_alloc`/`MemoryError`，且要求进程非正常退出；正常退出只在 stderr 里提到这些词不会被误判 |
@@ -1029,8 +1109,13 @@ ACM 赛制遇到第一个非 AC 用例即停止；OI 赛制（`judge_mode: oi`�
 | --- | --- |
 | `io: file` + 正确的 `freopen` 程序 | `AC` 100，`io_name` 回显 `fio` |
 | `io: file` + 不写 `.out` 的程序 | `WA`，`warnings` 有“未生成输出文件” |
-| `judge_mode: oi` + 第 2 个点错 | 5 个点全跑，`score = 80.0`，`verdict = WA`，`tests[]` 完整 |
-| `judge_mode: acm`（默认） | 跑 1 个点即停，`score = 0` |
+| 默认（`oi`）+ 第 2 个点错 | 5 个点全跑，`score = 80.0`，`verdict = WA`，`tests[]` 完整 |
+| `judge_mode: acm` + 第 2 个点错 | 跑 2 个点即停（1 AC + 1 WA），`score = 20.0` |
+| `subtasks`（30/70）+ 用例 2 错 | 跑满 5 个点，`score = 70.0`，子任务 1 归零 |
+| `subtasks`（30/70）+ 用例 4 错 | 跑满 5 个点，`score = 30.0`，子任务 2 归零 |
+| 子任务引用了不存在的用例 | 写 `warnings` 并忽略该名字 |
+| 子任务总分与 `points` 不一致 | 以子任务总和为 `total_score`，写 `warnings` |
+| 有测试点没被任何子任务覆盖 | 照跑照报但不计分，写 `warnings` |
 
 ---
 

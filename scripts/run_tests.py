@@ -2,7 +2,8 @@
 """
 OJ 评测脚本
 支持 C / C++14 / C++17 / Python 3 / Java / Rust / Go / JavaScript / C# / PHP / Ruby，
-含资源限制、断网、信号判定、两种 I/O 模式（标准输入输出 / OI 式文件读写）。
+含资源限制、断网、信号判定、两种 I/O 模式（标准输入输出 / OI 式文件读写），
+三种赛制（oi 跑满按点计分 / ioi 跑满按 subtasks 子任务计分 / acm 遇错即停）。
 
 断网方案：使用 unshare -n -r 创建独立网络命名空间。
 如果 unshare 不可用，会降级为无断网模式并在结果中记录警告。
@@ -17,6 +18,7 @@ OJ 评测脚本
 """
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -42,6 +44,7 @@ from lang_spec import (  # noqa: E402
     DEFAULT_FSIZE_MB,
     DEFAULT_NPROC,
     DEFAULT_IO,
+    DEFAULT_JUDGE_MODE,
     DEFAULT_STOP_ON_FIRST,
 )
 
@@ -308,7 +311,9 @@ def load_meta(problem_dir: str, lang: str) -> dict:
         "nproc": DEFAULT_NPROC,
         "io": DEFAULT_IO,
         "io_name": "",
+        "judge_mode": DEFAULT_JUDGE_MODE,
         "stop_on_first": DEFAULT_STOP_ON_FIRST,
+        "subtasks_raw": None,
     }
 
     cfg = {}
@@ -346,26 +351,139 @@ def load_meta(problem_dir: str, lang: str) -> dict:
     if isinstance(io_name, str) and _SAFE_IO_NAME_RE.match(io_name.strip()):
         meta["io_name"] = io_name.strip()
 
-    # 赛制：judge_mode = oi → 跑满全部测试点、按测试点给分；
-    #       judge_mode = acm（默认）→ 遇到第一个非 AC 用例即停。
-    # 也可以直接写 stop_on_first: true / false。
-    mode = _resolve(cfg, lang, "judge_mode", "")
-    mode = str(mode).strip().lower() if mode is not None else ""
+    # 赛制：
+    #   acm = 遇到第一个非 AC 用例即停
+    #   oi  = 跑满全部测试点、每个测试点独立计分（默认）
+    #   ioi = 跑满全部测试点、按 subtasks 子任务整体计分（见 judge()）
+    mode = _resolve(cfg, lang, "judge_mode", DEFAULT_JUDGE_MODE)
+    mode = str(mode).strip().lower() if mode is not None else DEFAULT_JUDGE_MODE
     if mode in ("oi", "full", "partial"):
-        meta["stop_on_first"] = False
+        mode = "oi"
     elif mode in ("acm", "icpc", "stop"):
-        meta["stop_on_first"] = True
+        mode = "acm"
+    elif mode in ("ioi", "subtask", "subtasks"):
+        mode = "ioi"
     else:
-        sof = _resolve(cfg, lang, "stop_on_first", DEFAULT_STOP_ON_FIRST)
+        mode = DEFAULT_JUDGE_MODE
+    meta["judge_mode"] = mode
+
+    # stop_on_first 是显式写法，优先级高于 judge_mode
+    sof = _resolve(cfg, lang, "stop_on_first", None)
+    if sof is None:
+        meta["stop_on_first"] = (mode == "acm")
+    else:
         if isinstance(sof, bool):
             meta["stop_on_first"] = sof
         elif isinstance(sof, int):
             meta["stop_on_first"] = sof != 0
-        elif isinstance(sof, str):
-            meta["stop_on_first"] = sof.strip().lower() not in (
+        else:
+            meta["stop_on_first"] = str(sof).strip().lower() not in (
                 "false", "0", "no", "off", "")
+        # 与 judge_mode 对齐，避免 result 里自相矛盾
+        if meta["stop_on_first"]:
+            meta["judge_mode"] = "acm"
+        elif meta["judge_mode"] == "acm":
+            meta["judge_mode"] = "oi"
+
+    # 子任务定义：这里只取原始结构，实际解析需要结合用例文件列表（见 judge()）
+    meta["subtasks_raw"] = cfg.get("subtasks") if isinstance(cfg, dict) else None
+    if meta["subtasks_raw"] and meta["judge_mode"] != "ioi":
+        meta["judge_mode"] = "ioi"
 
     return meta
+
+
+# ==================== 子任务（subtasks） ====================
+def _parse_subtasks(raw, test_files, total_points):
+    """
+    解析 meta.yml 里的 subtasks，返回 (subtasks, warnings)。
+
+    写法（标准 IOI 子任务）：
+
+        subtasks:
+          - id: 1                 # 可省略，默认按出现顺序编号
+            points: 30
+            tests: ["1", "2"]     # 用例基名（不含 .in），支持通配符 "1*"
+          - id: 2
+            points: 70
+            tests: ["3", "4", "5"]
+
+    计分规则：子任务内**所有**用例都 AC 才拿该子任务满分，否则 0 分。
+    """
+    warnings = []
+    if not raw:
+        return [], warnings
+    if not isinstance(raw, list):
+        warnings.append("subtasks 必须是列表，已忽略")
+        return [], warnings
+
+    existing = sorted(test_files)
+    used = {}       # 用例名 -> 已占用它的子任务 id
+    subtasks = []
+
+    for idx, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            warnings.append(f"subtasks 第 {idx} 项不是字典，已忽略")
+            continue
+
+        sid = item.get("id", idx)
+        names = item.get("tests")
+        if isinstance(names, str):
+            names = [names]
+        if not isinstance(names, list) or not names:
+            warnings.append(f"子任务 {sid} 缺少 tests，已忽略")
+            continue
+
+        resolved = []
+        for name in names:
+            name = str(name).strip()
+            if not name:
+                continue
+            if name in existing:
+                matched = [name]
+            else:
+                matched = [n for n in existing if fnmatch.fnmatchcase(n, name)]
+                if not matched:
+                    warnings.append(f"子任务 {sid} 引用的用例 {name} 不存在，已忽略")
+                    continue
+            for m in matched:
+                if m in used:
+                    warnings.append(
+                        f"用例 {m} 同时出现在子任务 {used[m]} 和 {sid}，按子任务 {used[m]} 计")
+                    continue
+                if m not in resolved:
+                    resolved.append(m)
+                    used[m] = sid
+
+        if not resolved:
+            warnings.append(f"子任务 {sid} 没有匹配到任何用例，已忽略")
+            continue
+
+        pts = item.get("points")
+        if pts is not None:
+            try:
+                pts = float(pts)
+            except (TypeError, ValueError):
+                warnings.append(f"子任务 {sid} 的 points 不是数字，改为自动分配")
+                pts = None
+
+        if any(st["id"] == sid for st in subtasks):
+            warnings.append(f"子任务 id {sid} 重复，后出现的仍会独立计分")
+        subtasks.append({"id": sid, "points": pts, "tests": sorted(resolved)})
+
+    # points 缺省时：把剩余分数在缺省的子任务之间平分
+    explicit = sum(s["points"] for s in subtasks if s["points"] is not None)
+    auto = [s for s in subtasks if s["points"] is None]
+    if auto:
+        remain = max(0.0, float(total_points) - explicit)
+        share = round(remain / len(auto), 2)
+        for s in auto:
+            s["points"] = share
+    for s in subtasks:
+        if s["points"] is None:
+            s["points"] = 0.0
+
+    return subtasks, warnings
 
 
 # ==================== 编译 ====================
@@ -631,9 +749,10 @@ def judge(
         "network_disabled": False,
         "warnings": [],
         "limits": {},
+        "subtasks": [],
         "io": DEFAULT_IO,
         "io_name": "",
-        "judge_mode": "acm",
+        "judge_mode": DEFAULT_JUDGE_MODE,
         "problem_dir": "",
     }
 
@@ -697,9 +816,10 @@ def judge(
             f"io_name 含非法字符（{io_name}），已回退为 {task.lower()}")
         io_name = task.lower()
     stop_on_first = meta["stop_on_first"]
+    judge_mode = meta["judge_mode"]
     result["io"] = io_mode
     result["io_name"] = io_name if io_mode == "file" else ""
-    result["judge_mode"] = "acm" if stop_on_first else "oi"
+    result["judge_mode"] = judge_mode
 
     # 断网检测
     if not use_network:
@@ -747,8 +867,35 @@ def judge(
             _write_result(result, out_path)
             return
 
+        # 解析子任务（IOI 赛制）：子任务内全部用例 AC 才拿该子任务的分
+        subtasks, subtask_warnings = _parse_subtasks(
+            meta.get("subtasks_raw"), test_files, points)
+        result["warnings"].extend(subtask_warnings)
+        if subtasks:
+            if stop_on_first:
+                result["warnings"].append(
+                    "已定义 subtasks，忽略 ACM 的遇错即停，改为跑满全部测试点")
+                stop_on_first = False
+            result["judge_mode"] = "ioi"
+            st_total = round(sum(st["points"] for st in subtasks), 2)
+            if abs(st_total - points) > 1e-6:
+                result["warnings"].append(
+                    f"子任务总分 {st_total} 与题目 points {points} 不一致，以子任务总和为准")
+            result["total_score"] = st_total
+            covered = {n for st in subtasks for n in st["tests"]}
+            uncovered = [n for n in test_files if n not in covered]
+            if uncovered:
+                result["warnings"].append(
+                    f"用例 {', '.join(uncovered)} 未纳入任何子任务，不计分")
+        elif judge_mode == "ioi":
+            result["warnings"].append(
+                "judge_mode=ioi 但没有可用的 subtasks，已退回按测试点计分")
+            result["judge_mode"] = "oi"
+        subtask_of = {n: st["id"] for st in subtasks for n in st["tests"]}
+
         # 逐个测试
         per_test_score = points / len(test_files)
+        test_verdicts = {}
         total_time = 0
         max_time = 0
         raw_total = 0.0
@@ -818,21 +965,42 @@ def judge(
                     test_verdict = "WA"
             # TLE / MLE / RE / IE 直接沿用
 
-            result["tests"].append({
+            test_verdicts[test_name] = test_verdict
+            entry = {
                 "name": test_name,
                 "verdict": test_verdict,
-                "score": round(test_score, 2),
+                # IOI 赛制下分数记在子任务上，逐点 score 只是信息位
+                "score": 0.0 if subtasks else round(test_score, 2),
                 "time_ms": run_result["time_ms"],
                 "signal": run_result["signal"],
-            })
+            }
+            if subtasks:
+                entry["subtask"] = subtask_of.get(test_name)
+            result["tests"].append(entry)
             raw_total += test_score
 
             # ACM 赛制：遇到第一个非 AC 即停；OI 赛制：跑满全部测试点
             if test_verdict != "AC" and stop_on_first:
                 break
 
-        # 计算总分（用未舍入的分值累加，避免 100/3 这类题目算出 99.99）
-        result["score"] = round(raw_total, 2)
+        # 计分
+        if subtasks:
+            # IOI：子任务内全部用例 AC 才拿该子任务满分，否则 0 分
+            sub_results = []
+            for st in subtasks:
+                passed = all(test_verdicts.get(n) == "AC" for n in st["tests"])
+                sub_results.append({
+                    "id": st["id"],
+                    "points": round(st["points"], 2),
+                    "score": round(st["points"], 2) if passed else 0.0,
+                    "verdict": "AC" if passed else "WA",
+                    "tests": st["tests"],
+                })
+            result["subtasks"] = sub_results
+            result["score"] = round(sum(x["score"] for x in sub_results), 2)
+        else:
+            # 普通模式：未舍入的分值累加，避免 100/3 这类题目算出 99.99
+            result["score"] = round(raw_total, 2)
         result["time_ms"] = total_time
         result["max_time_ms"] = max_time
 

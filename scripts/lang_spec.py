@@ -148,6 +148,7 @@ SUPPORTED = {
         "run_cmd": [
             "java",
             "{mem_opt}",
+            "-Xss64m",                 # 深递归题目别让 JVM 默认 1MB 栈直接崩
             "-XX:+UseSerialGC",
             "-Dfile.encoding=UTF-8",
             "-cp", "{workdir}",
@@ -285,5 +286,13 @@ DEFAULT_NPROC = 0           # 0 = 不限制进程/线程数
 
 # I/O 模式：stdio = 标准输入输出；file = OI 式文件读写（<题目名>.in / <题目名>.out）
 DEFAULT_IO = "stdio"
-# True = ACM 赛制（遇到第一个非 AC 用例即停）；False = OI 赛制（跑满全部测试点）
-DEFAULT_STOP_ON_FIRST = True
+
+# 赛制（judge_mode）：
+#   acm  = 遇到第一个非 AC 用例即停（省时间）
+#   oi   = 跑满全部测试点、每个测试点独立计分（默认）
+#   ioi  = 跑满全部测试点、按 subtasks 定义的子任务整体计分
+#          （meta.yml 里定义了 subtasks 时自动启用）
+DEFAULT_JUDGE_MODE = "oi"
+
+# 兜底：judge_mode 缺省时是否遇错即停。与 DEFAULT_JUDGE_MODE 保持一致。
+DEFAULT_STOP_ON_FIRST = False
