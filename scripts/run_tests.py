@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 OJ 评测脚本
-支持 C++ 和 Python，含资源限制、断网、信号判定。
+支持 C / C++14 / C++17 / Python 3 / Java / Rust / Go / JavaScript / C# / PHP / Ruby，
+含资源限制、断网、信号判定、两种 I/O 模式（标准输入输出 / OI 式文件读写）。
 
 断网方案：使用 unshare -n -r 创建独立网络命名空间。
 如果 unshare 不可用，会降级为无断网模式并在结果中记录警告。
@@ -40,15 +41,33 @@ from lang_spec import (  # noqa: E402
     DEFAULT_COMPILE_TLE,
     DEFAULT_FSIZE_MB,
     DEFAULT_NPROC,
+    DEFAULT_IO,
+    DEFAULT_STOP_ON_FIRST,
 )
 
 # 安全字符校验正则
 _SAFE_NAME_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+# io_name 会拼进文件路径，只允许安全字符
+_SAFE_IO_NAME_RE = re.compile(r'^[A-Za-z0-9_.-]+$')
 
 # 支持的输出比对方言
 COMPARE_MODES = ("full", "normalize", "line_by_line", "token")
 
-# 判定为内存超限的报错特征（RLIMIT_AS 触发时不会走 SIGKILL 路径）
+# I/O 模式别名：stdio = 标准输入输出；file = OI 式文件读写
+IO_MODES = {
+    "stdio": "stdio",
+    "std": "stdio",
+    "standard": "stdio",
+    "stdin": "stdio",
+    "stdin/stdout": "stdio",
+    "file": "file",
+    "fio": "file",
+    "oi": "file",
+}
+
+# 判定为内存超限的报错特征
+# RLIMIT_AS 触发时不会走 SIGKILL：C++ 是 bad_alloc，Python 是 MemoryError；
+# JVM / Node / .NET 不施加 RLIMIT_AS（预留虚拟空间太大），只能靠运行时错误特征识别
 _OOM_MARKERS = (
     b"MemoryError",
     b"bad_alloc",
@@ -56,6 +75,9 @@ _OOM_MARKERS = (
     b"Cannot allocate memory",
     b"cannot allocate memory",
     b"Out of memory",
+    b"OutOfMemoryError",                  # Java
+    b"JavaScript heap out of memory",     # Node.js (V8)
+    b"System.OutOfMemoryException",       # .NET
 )
 
 # 检测 unshare 是否可用（用于断网）
@@ -117,10 +139,20 @@ def set_limits(tle_ms: int, ml_mb: int, fsize_mb: int = 0, nproc: int = 0):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def _clean_env(workdir: str, for_compile: bool = False) -> dict:
-    """构造干净的环境变量，防止泄漏敏感信息"""
+def _clean_env(workdir: str, for_compile: bool = False,
+               lang: str = None, ml_mb: int = 0) -> dict:
+    """构造干净的环境变量，防止泄漏敏感信息。
+
+    PATH 需要继承宿主：Java / Rust / Go / Node / .NET 的编译器入口由
+    setup-* 动作或 runner 镜像注入 PATH，裁掉 PATH 它们就找不到了。
+    PATH 本身不含机密，其余变量仍按白名单构造。
+    """
+    path = os.environ.get("PATH", "")
+    for d in ("/usr/local/bin", "/usr/bin", "/bin"):
+        if d not in path.split(os.pathsep):
+            path = f"{path}{os.pathsep}{d}" if path else d
     env = {
-        "PATH": "/usr/bin:/bin",
+        "PATH": path,
         "HOME": workdir,
         "TMPDIR": workdir,
         "LANG": "C.UTF-8",
@@ -132,7 +164,58 @@ def _clean_env(workdir: str, for_compile: bool = False) -> dict:
         # 编译时可能需要更多环境
         env["CC"] = "gcc"
         env["CXX"] = "g++"
+
+    # 语言级环境变量（如 Go 的 GOMEMLIMIT、.NET 的 DOTNET_GCHeapHardLimit）
+    conf = SUPPORTED.get(lang) or {}
+    for key, val in (conf.get("env") or {}).items():
+        val = str(val)
+        if "{ml_mb" in val:
+            # 依赖内存限制的变量，ml_mb <= 0（不限制）时干脆不设
+            if not ml_mb or ml_mb <= 0:
+                continue
+            val = val.replace("{ml_mb_hex}", hex(ml_mb * 1024 * 1024))
+            val = val.replace("{ml_mb}", str(ml_mb))
+        env[key] = val
     return env
+
+
+# ==================== 命令模板展开 ====================
+_CS_TFM = None
+
+
+def _cs_tfm() -> str:
+    """探测本机 .NET SDK 主版本，生成 TargetFramework（如 net8.0）。"""
+    global _CS_TFM
+    if _CS_TFM:
+        return _CS_TFM
+    tfm = "net8.0"
+    try:
+        r = subprocess.run(
+            ["dotnet", "--list-sdks"],
+            capture_output=True,
+            timeout=30,
+            env=_clean_env(os.getcwd()),
+        )
+        majors = [int(m) for m in re.findall(
+            r"^(\d+)\.", r.stdout.decode("utf-8", "ignore"), re.M)]
+        if majors:
+            tfm = f"net{max(majors)}.0"
+    except Exception:
+        pass
+    _CS_TFM = tfm
+    return tfm
+
+
+def _format_cmd(items, mapping: dict, list_map: dict = None) -> list:
+    """展开命令模板；list_map 里的键会展开为 0 个或多个参数。"""
+    list_map = list_map or {}
+    out = []
+    for arg in items:
+        if arg in list_map:
+            out.extend(list_map[arg])
+        else:
+            out.append(arg.format(**mapping))
+    return out
 
 
 # ==================== 输出比对 ====================
@@ -223,6 +306,9 @@ def load_meta(problem_dir: str, lang: str) -> dict:
         "compile_tle": DEFAULT_COMPILE_TLE,
         "fsize_mb": DEFAULT_FSIZE_MB,
         "nproc": DEFAULT_NPROC,
+        "io": DEFAULT_IO,
+        "io_name": "",
+        "stop_on_first": DEFAULT_STOP_ON_FIRST,
     }
 
     cfg = {}
@@ -249,16 +335,56 @@ def load_meta(problem_dir: str, lang: str) -> dict:
     if isinstance(cmp_val, str) and cmp_val in COMPARE_MODES:
         meta["compare"] = cmp_val
 
+    # I/O 模式：stdio（标准输入输出，默认）或 file（OI 式文件读写）
+    io_val = _resolve(cfg, lang, "io", DEFAULT_IO)
+    io_mode = IO_MODES.get(str(io_val).strip().lower())
+    if io_mode:
+        meta["io"] = io_mode
+
+    # 文件模式下的题目文件名（不含扩展名），缺省由 judge() 取 task 名小写
+    io_name = _resolve(cfg, lang, "io_name", "")
+    if isinstance(io_name, str) and _SAFE_IO_NAME_RE.match(io_name.strip()):
+        meta["io_name"] = io_name.strip()
+
+    # 赛制：judge_mode = oi → 跑满全部测试点、按测试点给分；
+    #       judge_mode = acm（默认）→ 遇到第一个非 AC 用例即停。
+    # 也可以直接写 stop_on_first: true / false。
+    mode = _resolve(cfg, lang, "judge_mode", "")
+    mode = str(mode).strip().lower() if mode is not None else ""
+    if mode in ("oi", "full", "partial"):
+        meta["stop_on_first"] = False
+    elif mode in ("acm", "icpc", "stop"):
+        meta["stop_on_first"] = True
+    else:
+        sof = _resolve(cfg, lang, "stop_on_first", DEFAULT_STOP_ON_FIRST)
+        if isinstance(sof, bool):
+            meta["stop_on_first"] = sof
+        elif isinstance(sof, int):
+            meta["stop_on_first"] = sof != 0
+        elif isinstance(sof, str):
+            meta["stop_on_first"] = sof.strip().lower() not in (
+                "false", "0", "no", "off", "")
+
     return meta
 
 
 # ==================== 编译 ====================
 def compile_src(lang: str, src: str, workdir: str, binary: str,
-                compile_tle: int = DEFAULT_COMPILE_TLE) -> dict:
+                compile_tle: int = DEFAULT_COMPILE_TLE, ml_mb: int = 0) -> dict:
     """编译源文件，返回 {ok, msg}"""
     conf = SUPPORTED.get(lang)
     if conf is None:
         return {"ok": False, "msg": f"不支持的语言: {lang}"}
+
+    # 写附加文件（如 C# 的工程文件），{tfm} 等占位符在此展开
+    for name, content in (conf.get("aux_files") or {}).items():
+        target = os.path.join(workdir, name)
+        os.makedirs(os.path.dirname(target) or workdir, exist_ok=True)
+        try:
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(content.format(tfm=_cs_tfm(), workdir=workdir))
+        except Exception as e:
+            return {"ok": False, "msg": f"写入附加文件 {name} 失败: {e}"}
 
     # Python 不需要编译，做语法检查即可
     if conf["compile_cmd"] is None:
@@ -268,7 +394,7 @@ def compile_src(lang: str, src: str, workdir: str, binary: str,
                 capture_output=True,
                 timeout=compile_tle,
                 cwd=workdir,
-                env=_clean_env(workdir),
+                env=_clean_env(workdir, lang=lang, ml_mb=ml_mb),
             )
             if r.returncode != 0:
                 return {
@@ -281,22 +407,30 @@ def compile_src(lang: str, src: str, workdir: str, binary: str,
         except Exception as e:
             return {"ok": False, "msg": str(e)[:2000]}
 
-    # C++ 编译
-    cmd = [arg.format(src=src, bin=binary) for arg in conf["compile_cmd"]]
+    # 需要编译的语言
+    cmd = _format_cmd(conf["compile_cmd"], {
+        "src": src,
+        "bin": binary,
+        "workdir": workdir,
+        "ml_mb": ml_mb,
+    })
     try:
         r = subprocess.run(
             cmd,
             capture_output=True,
             timeout=compile_tle,
             cwd=workdir,
-            env=_clean_env(workdir, for_compile=True),
+            env=_clean_env(workdir, for_compile=True, lang=lang, ml_mb=ml_mb),
         )
         if r.returncode != 0:
-            return {
-                "ok": False,
-                "msg": r.stderr.decode("utf-8", "ignore")[:2000],
-            }
+            msg = r.stderr.decode("utf-8", "ignore")[:2000]
+            if not msg.strip():
+                msg = r.stdout.decode("utf-8", "ignore")[:2000]
+            return {"ok": False, "msg": msg}
         return {"ok": True, "msg": ""}
+    except FileNotFoundError as e:
+        # 评测机上没有这套工具链 —— 算评测侧故障（IE），不是选手编译错误（CE）
+        return {"ok": False, "msg": f"编译器/解释器不存在: {e}", "ie": True}
     except subprocess.TimeoutExpired:
         return {"ok": False, "msg": "编译超时"}
     except Exception as e:
@@ -320,30 +454,59 @@ def run_one(
     use_network: bool = False,
     fsize_mb: int = 0,
     nproc: int = 0,
+    io_mode: str = "stdio",
+    io_name: str = "",
 ) -> dict:
     """
     运行一次测试。
-    返回 {stdout, stderr, exit_code, signal, time_ms, verdict}
+    返回 {stdout, stderr, exit_code, signal, time_ms, verdict, out_missing}
     verdict: OK / TLE / MLE / RE / IE
     """
+    _ie = {
+        "stdout": b"",
+        "stderr": "不支持的语言".encode("utf-8"),
+        "exit_code": -1,
+        "signal": 0,
+        "time_ms": 0,
+        "verdict": "IE",
+        "out_missing": False,
+    }
     conf = SUPPORTED.get(lang)
     if conf is None:
-        return {
-            "stdout": b"",
-            "stderr": "不支持的语言".encode("utf-8"),
-            "exit_code": -1,
-            "signal": 0,
-            "time_ms": 0,
-            "verdict": "IE",
-        }
+        return _ie
 
     # 构造运行命令
-    if lang == "cpp":
-        cmd = [binary]
-    elif lang == "py":
-        cmd = [arg.format(src=src) for arg in conf["run_cmd"]]
-    else:
-        cmd = [binary]
+    list_map = {}
+    mem_flag = conf.get("mem_flag")
+    if mem_flag:
+        # 只有 ml_mb > 0 才注入内存参数，0 表示交给运行时默认值
+        list_map["{mem_opt}"] = (
+            [mem_flag.format(ml_mb=ml_mb)] if ml_mb and ml_mb > 0 else []
+        )
+    cmd = _format_cmd(conf["run_cmd"], {
+        "src": src,
+        "bin": binary,
+        "workdir": workdir,
+        "ml_mb": ml_mb,
+    }, list_map)
+
+    # OI 文件 I/O：输入写成 <io_name>.in，运行结束后读 <io_name>.out
+    use_file_io = (io_mode == "file" and bool(io_name))
+    out_file = None
+    feed = stdin_data
+    if use_file_io:
+        in_file = os.path.join(workdir, f"{io_name}.in")
+        out_file = os.path.join(workdir, f"{io_name}.out")
+        try:
+            with open(in_file, "wb") as f:
+                f.write(stdin_data)
+            if os.path.exists(out_file):
+                os.remove(out_file)
+        except OSError as e:
+            _ie["stderr"] = f"无法准备文件输入: {e}".encode("utf-8")
+            return _ie
+        # 文件模式下程序不该再读标准输入
+        feed = b""
 
     # 断网：用 unshare -n -r 包裹
     # -n: 新的网络命名空间（无网络接口）
@@ -352,19 +515,34 @@ def run_one(
     if use_unshare:
         cmd = ["unshare", "-n", "-r"] + cmd
 
+    # JVM / .NET / Go / V8 预留的虚拟地址空间远大于真实占用，
+    # RLIMIT_AS 会让它们直接起不来，故这些语言跳过 RLIMIT_AS
+    rlimit_ml = ml_mb if conf.get("rlimit_as", True) else 0
+
     start = time.perf_counter()
     try:
         r = subprocess.run(
             cmd,
-            input=stdin_data,
+            input=feed,
             capture_output=True,
             # wall clock 上限就是 tle_ms 本身，不再额外放宽
             timeout=tle_ms / 1000.0,
             cwd=workdir,
-            env=_clean_env(workdir),
-            preexec_fn=lambda: set_limits(tle_ms, ml_mb, fsize_mb, nproc),
+            env=_clean_env(workdir, lang=lang, ml_mb=ml_mb),
+            preexec_fn=lambda: set_limits(tle_ms, rlimit_ml, fsize_mb, nproc),
         )
         elapsed_ms = int((time.perf_counter() - start) * 1000)
+
+        # 文件模式：程序输出以 .out 为准，stdout 丢弃
+        stdout = r.stdout
+        out_missing = False
+        if use_file_io:
+            if os.path.exists(out_file):
+                with open(out_file, "rb") as f:
+                    stdout = f.read()
+            else:
+                stdout = b""
+                out_missing = True
 
         # 判断是否被信号杀死
         sig = 0
@@ -379,7 +557,8 @@ def run_one(
             # 被 OOM killer 杀掉时只可能是内存问题
             verdict = "MLE"
         elif exit_code != 0 and _looks_like_oom(r.stderr):
-            # RLIMIT_AS 触发的是 bad_alloc / MemoryError / SIGABRT，不是 SIGKILL。
+            # RLIMIT_AS 触发的是 bad_alloc / MemoryError / SIGABRT，不是 SIGKILL；
+            # JVM / .NET / Node 的 OOM 也是往 stderr 打特征串。
             # 必须同时是非正常退出，否则正常结束的程序只要 stderr 提到 bad_alloc 就会被误判。
             verdict = "MLE"
         elif sig != 0:
@@ -393,12 +572,13 @@ def run_one(
             verdict = "OK"
 
         return {
-            "stdout": r.stdout,
+            "stdout": stdout,
             "stderr": r.stderr,
             "exit_code": exit_code,
             "signal": sig,
             "time_ms": elapsed_ms,
             "verdict": verdict,
+            "out_missing": out_missing,
         }
 
     except subprocess.TimeoutExpired as e:
@@ -410,6 +590,7 @@ def run_one(
             "signal": 0,
             "time_ms": elapsed_ms,
             "verdict": "TLE",
+            "out_missing": False,
         }
     except Exception as e:
         elapsed_ms = int((time.perf_counter() - start) * 1000)
@@ -420,6 +601,7 @@ def run_one(
             "signal": 0,
             "time_ms": elapsed_ms,
             "verdict": "IE",
+            "out_missing": False,
         }
 
 
@@ -449,6 +631,10 @@ def judge(
         "network_disabled": False,
         "warnings": [],
         "limits": {},
+        "io": DEFAULT_IO,
+        "io_name": "",
+        "judge_mode": "acm",
+        "problem_dir": "",
     }
 
     # 参数校验
@@ -477,14 +663,12 @@ def judge(
         task_dir = lang_task_dir
     elif os.path.isdir(shared_task_dir):
         task_dir = shared_task_dir
-        result["warnings"].append(
-            f"题目目录 {lang_task_dir} 不存在，已回退到共用目录 {shared_task_dir}"
-        )
     else:
         result["verdict"] = "IE"
         result["compile_msg"] = f"题目目录不存在: {lang_task_dir}"
         _write_result(result, out_path)
         return
+    result["problem_dir"] = task_dir
 
     # 读取 meta（题目 > 语言 > 代码保底）
     meta = load_meta(task_dir, lang)
@@ -505,6 +689,18 @@ def judge(
         "compare": compare_mode,
     }
 
+    # I/O 模式与赛制
+    io_mode = meta["io"]
+    io_name = meta["io_name"] or task.lower()
+    if not _SAFE_IO_NAME_RE.match(io_name):
+        result["warnings"].append(
+            f"io_name 含非法字符（{io_name}），已回退为 {task.lower()}")
+        io_name = task.lower()
+    stop_on_first = meta["stop_on_first"]
+    result["io"] = io_mode
+    result["io_name"] = io_name if io_mode == "file" else ""
+    result["judge_mode"] = "acm" if stop_on_first else "oi"
+
     # 断网检测
     if not use_network:
         if _check_unshare():
@@ -515,16 +711,18 @@ def judge(
 
     # 创建临时工作目录
     with tempfile.TemporaryDirectory(prefix="judge_") as workdir:
-        # 复制源文件到工作目录
-        ext = SUPPORTED[lang]["ext"]
-        src_in_work = os.path.join(workdir, f"main{ext}")
+        # 复制源文件到工作目录（Java 等语言对文件名有硬性要求）
+        conf = SUPPORTED[lang]
+        src_name = conf.get("src_name") or f"main{conf['ext']}"
+        src_in_work = os.path.join(workdir, src_name)
         shutil.copy2(source_path, src_in_work)
 
         # 编译
         binary = os.path.join(workdir, "main")
-        compile_result = compile_src(lang, src_in_work, workdir, binary, compile_tle)
+        compile_result = compile_src(lang, src_in_work, workdir, binary,
+                                     compile_tle, ml_mb=ml_mb)
         if not compile_result["ok"]:
-            result["verdict"] = "CE"
+            result["verdict"] = "IE" if compile_result.get("ie") else "CE"
             result["compile_msg"] = compile_result["msg"]
             _write_result(result, out_path)
             return
@@ -553,6 +751,7 @@ def judge(
         per_test_score = points / len(test_files)
         total_time = 0
         max_time = 0
+        raw_total = 0.0
 
         for test_name in test_files:
             in_path = os.path.join(tests_dir, f"{test_name}.in")
@@ -588,7 +787,13 @@ def judge(
                 use_network=use_network,
                 fsize_mb=fsize_mb,
                 nproc=nproc,
+                io_mode=io_mode,
+                io_name=io_name,
             )
+
+            if run_result.get("out_missing"):
+                result["warnings"].append(
+                    f"用例 {test_name}: 程序未生成输出文件 {io_name}.out（按空输出比对）")
 
             total_time += run_result["time_ms"]
             max_time = max(max_time, run_result["time_ms"])
@@ -620,13 +825,14 @@ def judge(
                 "time_ms": run_result["time_ms"],
                 "signal": run_result["signal"],
             })
+            raw_total += test_score
 
-            # 非 AC 则停止（改为 continue 可跑完所有测试）
-            if test_verdict != "AC":
+            # ACM 赛制：遇到第一个非 AC 即停；OI 赛制：跑满全部测试点
+            if test_verdict != "AC" and stop_on_first:
                 break
 
-        # 计算总分
-        result["score"] = round(sum(t["score"] for t in result["tests"]), 2)
+        # 计算总分（用未舍入的分值累加，避免 100/3 这类题目算出 99.99）
+        result["score"] = round(raw_total, 2)
         result["time_ms"] = total_time
         result["max_time_ms"] = max_time
 
@@ -655,7 +861,7 @@ def _write_result(result: dict, out_path: str):
 def main():
     parser = argparse.ArgumentParser(description="OJ 评测脚本")
     parser.add_argument("--lang", required=True, choices=list(SUPPORTED.keys()),
-                        help="语言: cpp / py")
+                        help="语言: " + " / ".join(SUPPORTED.keys()))
     parser.add_argument("--task", required=True,
                         help="题目名：problems/<lang>/<task>，与语言无关的题可放 problems/<task>")
     parser.add_argument("--player", required=True, help="选手名（仅字母数字下划线短横线）")

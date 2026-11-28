@@ -31,6 +31,20 @@ jobs:
       - name: Install deps
         run: pip install pyyaml==6.0.2
 
+      # Java / .NET 需要单独安装；C/C++/Go/Rust/Node/PHP/Ruby 在 ubuntu-latest 镜像里已自带
+      - name: Setup Java
+        if: github.event.client_payload.lang == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup .NET
+        if: github.event.client_payload.lang == 'cs'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
       - name: Prepare source
         env:
           LANG_TYPE: ${{ github.event.client_payload.lang }}
@@ -65,8 +79,16 @@ jobs:
           mkdir -p /tmp/judge_src
 
           case "$LANG_TYPE" in
-            cpp) EXT="cpp" ;;
-            py)  EXT="py" ;;
+            cpp|cpp14) EXT="cpp" ;;
+            c)         EXT="c" ;;
+            py)        EXT="py" ;;
+            java)      EXT="java" ;;
+            rust)      EXT="rs" ;;
+            go)        EXT="go" ;;
+            js)        EXT="js" ;;
+            cs)        EXT="cs" ;;
+            php)       EXT="php" ;;
+            rb)        EXT="rb" ;;
             *)
               echo "不支持的语言: $LANG_TYPE"
               exit 1

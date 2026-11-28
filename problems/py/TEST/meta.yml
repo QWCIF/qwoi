@@ -1,7 +1,0 @@
-title: 序列求和
-points: 100
-limits:
-  py:
-    tle_ms: 2000
-    ml_mb: 256
-compare: line_by_line

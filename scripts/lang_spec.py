@@ -8,11 +8,87 @@
   2. 语言配置  本文件 SUPPORTED[lang]["limits"]
   3. 代码保底  本文件末尾的 DEFAULT_* 常量
 
-compile_cmd 使用模板占位符 {src} 和 {bin}，由 run_tests.py 替换。
+compile_cmd / run_cmd 使用模板占位符：
+  {src}       源文件绝对路径
+  {bin}       编译产物绝对路径
+  {workdir}   本次评测的临时工作目录
+  {ml_mb}     本次生效的内存限制（MB）
+  {mem_opt}   内存限制参数；展开为 0 个或 1 个命令行参数（见 "mem_flag"）
+
+可选字段：
+  "src_name"    固定源文件名（默认 main{ext}）。Java 要求 public class Main 且文件名必须是 Main.java。
+  "aux_files"   编译前写入工作目录的附加文件（如 C# 的 .csproj）。
+  "mem_flag"    注入 {mem_opt} 的参数模板，ml_mb > 0 时生效。
+  "env"         运行时追加的环境变量，支持 {ml_mb} / {ml_mb_hex} 占位符。
+  "rlimit_as"   是否施加 RLIMIT_AS（默认 True）。JVM / .NET / Go / V8 会预留
+                数 GB 虚拟地址空间，对它们设 RLIMIT_AS 会让程序根本起不来，
+                因此这些语言改为通过 mem_flag / env 限制真实内存占用。
+
 limits 中的每一项都可以被 meta.yml 覆盖；数值 0 表示"不设置该限制"。
 """
 
+# C# 单文件工程骨架：{tfm} 由评测器按本机 SDK 主版本号填（如 net8.0 / net10.0）
+CS_PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>{tfm}</TargetFramework>
+    <AssemblyName>main</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>
+"""
+
 SUPPORTED = {
+    # ==================== C ====================
+    "c": {
+        "ext": ".c",
+        "compile_cmd": [
+            "gcc",
+            "-O2",
+            "-std=c17",
+            "-DONLINE_JUDGE",
+            "-fno-asm",
+            "-fno-inline",
+            "-Wall",
+            "{src}",
+            "-o", "{bin}",
+        ],
+        "run_cmd": ["{bin}"],
+        "limits": {
+            "tle_ms": 1000,
+            "ml_mb": 256,
+            "compile_tle": 30,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
+    # ==================== C++14 ====================
+    "cpp14": {
+        "ext": ".cpp",
+        "compile_cmd": [
+            "g++",
+            "-O2",
+            "-std=c++14",
+            "-DONLINE_JUDGE",
+            "-fno-asm",
+            "-fno-inline",
+            "-Wall",
+            "{src}",
+            "-o", "{bin}",
+        ],
+        "run_cmd": ["{bin}"],
+        "limits": {
+            "tle_ms": 1000,
+            "ml_mb": 256,
+            "compile_tle": 30,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
+    # ==================== C++17 ====================
     "cpp": {
         "ext": ".cpp",
         "compile_cmd": [
@@ -36,6 +112,7 @@ SUPPORTED = {
             "nproc": 0,          # 进程/线程数上限，0 = 不限制
         },
     },
+    # ==================== Python 3 ====================
     "py": {
         "ext": ".py",
         "compile_cmd": None,     # Python 不需要编译
@@ -57,6 +134,144 @@ SUPPORTED = {
             "nproc": 0,
         },
     },
+    # ==================== Java 17 ====================
+    "java": {
+        "ext": ".java",
+        # 只能评测 Top-Level 类名为 Main 的提交（Java 语言本身的限制）
+        "src_name": "Main.java",
+        "compile_cmd": [
+            "javac",
+            "-encoding", "UTF-8",
+            "-d", "{workdir}",
+            "{src}",
+        ],
+        "run_cmd": [
+            "java",
+            "{mem_opt}",
+            "-XX:+UseSerialGC",
+            "-Dfile.encoding=UTF-8",
+            "-cp", "{workdir}",
+            "Main",
+        ],
+        # JVM 启动就要预留数 GB 虚拟地址空间，RLIMIT_AS 256MB 会直接起不来
+        "rlimit_as": False,
+        "mem_flag": "-Xmx{ml_mb}m",
+        "limits": {
+            "tle_ms": 3000,      # JVM 启动 + JIT 预热都要计入
+            "ml_mb": 512,
+            "compile_tle": 60,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
+    # ==================== Rust ====================
+    "rust": {
+        "ext": ".rs",
+        "compile_cmd": [
+            "rustc",
+            "--edition", "2021",
+            "-O",
+            "-C", "debuginfo=0",
+            "-o", "{bin}",
+            "{src}",
+        ],
+        "run_cmd": ["{bin}"],
+        "limits": {
+            "tle_ms": 2000,
+            "ml_mb": 256,
+            "compile_tle": 90,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
+    # ==================== Go ====================
+    "go": {
+        "ext": ".go",
+        "compile_cmd": ["go", "build", "-o", "{bin}", "{src}"],
+        "run_cmd": ["{bin}"],
+        # Go runtime 会预留大量虚拟地址空间，RLIMIT_AS 容易误杀
+        "rlimit_as": False,
+        # GOMEMLIMIT 是软限制：超过后疯狂 GC，不保证抛 OOM
+        # GOTOOLCHAIN=local：禁止为满足 go 指令去联网下载新工具链
+        "env": {"GOMEMLIMIT": "{ml_mb}MiB", "GOTOOLCHAIN": "local"},
+        "limits": {
+            "tle_ms": 2000,
+            "ml_mb": 512,
+            "compile_tle": 120,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
+    # ==================== JavaScript (Node.js) ====================
+    "js": {
+        "ext": ".js",
+        "compile_cmd": ["node", "--check", "{src}"],
+        "run_cmd": ["node", "{mem_opt}", "{src}"],
+        # V8 的指针压缩会预留 4GB 级虚拟空间
+        "rlimit_as": False,
+        "mem_flag": "--max-old-space-size={ml_mb}",
+        "limits": {
+            "tle_ms": 2000,
+            "ml_mb": 512,
+            "compile_tle": 30,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
+    # ==================== C# (.NET) ====================
+    "cs": {
+        "ext": ".cs",
+        "aux_files": {"judge.csproj": CS_PROJECT},
+        "compile_cmd": [
+            "dotnet", "build", "{workdir}",
+            "--nologo", "-v", "q",
+            "-c", "Release",
+            "-o", "{workdir}/bin",
+        ],
+        "run_cmd": ["{workdir}/bin/main"],
+        # CoreCLR 同样需要 GB 级虚拟地址空间
+        "rlimit_as": False,
+        # 0x... 十六进制字节数，超过即抛 OutOfMemoryException
+        "env": {
+            "DOTNET_GCHeapHardLimit": "{ml_mb_hex}",
+            "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+            "DOTNET_NOLOGO": "1",
+            "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
+        },
+        "limits": {
+            "tle_ms": 3000,
+            "ml_mb": 512,
+            "compile_tle": 180,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
+    # ==================== PHP ====================
+    "php": {
+        "ext": ".php",
+        "compile_cmd": ["php", "-l", "{src}"],
+        "run_cmd": ["php", "{src}"],
+        "limits": {
+            "tle_ms": 2000,
+            "ml_mb": 256,
+            "compile_tle": 30,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
+    # ==================== Ruby ====================
+    "rb": {
+        "ext": ".rb",
+        "compile_cmd": ["ruby", "-c", "{src}"],
+        "run_cmd": ["ruby", "{src}"],
+        "limits": {
+            "tle_ms": 2000,
+            "ml_mb": 256,
+            "compile_tle": 30,
+            "fsize_mb": 0,
+            "nproc": 0,
+        },
+    },
 }
 
 # ==================== 第 3 层：代码保底 ====================
@@ -67,3 +282,8 @@ DEFAULT_COMPARE = "normalize"
 DEFAULT_COMPILE_TLE = 30    # 编译超时秒数
 DEFAULT_FSIZE_MB = 0        # 0 = 不限制单文件写入
 DEFAULT_NPROC = 0           # 0 = 不限制进程/线程数
+
+# I/O 模式：stdio = 标准输入输出；file = OI 式文件读写（<题目名>.in / <题目名>.out）
+DEFAULT_IO = "stdio"
+# True = ACM 赛制（遇到第一个非 AC 用例即停）；False = OI 赛制（跑满全部测试点）
+DEFAULT_STOP_ON_FIRST = True

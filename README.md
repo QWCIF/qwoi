@@ -3,7 +3,12 @@
 基于 GitHub Actions 的在线评测（Online Judge）。提交通过 `repository_dispatch` 触发，
 在干净的 Ubuntu runner 上编译、断网运行、比对输出，并把结构化结果写进 `result.json`。
 
-支持语言：**C++17**、**Python 3**。
+支持语言：**C++17**、**C++14**、**C 17**、**Python 3**、**Java 17**、**Rust**、
+**Go**、**JavaScript (Node.js)**、**C# (.NET)**、**PHP**、**Ruby**。
+
+I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**（`<题目名>.in` / `<题目名>.out`）都支持，
+在 `meta.yml` 里用 `io:` 选择。赛制可选 **ACM**（遇到第一个非 AC 即停）或 **OI**
+（跑满全部测试点、按测试点给部分分），用 `judge_mode:` 选择。
 
 [OJ客户端开发者从此处开始阅读](#jump)
 
@@ -17,20 +22,24 @@
 .
 ├── .github/workflows/judge.yml   # CI 工作流：准备源码 → 启用隔离 → 评测 → 上传/评论/摘要
 ├── problems/
-│   ├── cpp/                      # 语言目录（与 lang_spec.SUPPORTED 的 key 一致）
-│   │   └── <TASK>/               # 题目目录，目录名即 task 名（[A-Za-z0-9_-]）
-│   │       ├── meta.yml          # 题目配置（可选）
-│   │       └── tests/
-│   │           ├── 1.in          # 输入
-│   │           └── 1.ans         # 期望输出（缺失 = 空答案）
-│   ├── py/
-│   │   └── <TASK>/               # 同上
-│   └── <TASK>/                   # 可选：多语言共用同一套数据的题，优先级低于语言目录
+│   ├── <TASK>/                   # 题目目录，目录名即 task 名（[A-Za-z0-9_-]）
+│   │   ├── meta.yml              # 题目配置（可选）
+│   │   └── tests/
+│   │       ├── 1.in              # 输入
+│   │       └── 1.ans             # 期望输出（缺失 = 空答案）
+│   └── <lang>/<TASK>/            # 可选：某门语言单独一套数据（优先级更高）
+│       ├── meta.yml              # 同名键覆盖共用配置
+│       └── tests/
 ├── scripts/
 │   ├── run_tests.py              # 评测器 CLI
-│   └── lang_spec.py              # 语言配置：编译/运行命令 + 语言级默认限制
+│   ├── lang_spec.py              # 语言配置：编译/运行命令 + 语言级默认限制
+│   └── sandbox.py                # （历史遗留，未接入评测流程）
 └── out/result.json               # 本地运行时的默认结果路径（已被 .gitignore 忽略）
 ```
+
+> 查题顺序：先找 `problems/<lang>/<TASK>/`，没有再回退到 `problems/<TASK>/`。
+> 实际用的是哪一份会写进 `result.json` 的 `problem_dir` 字段。
+> 仓库自带的 `TEST` 放在共用目录 `problems/TEST/`，11 种语言共用同一套用例。
 
 ---
 
@@ -39,12 +48,45 @@
 `scripts/run_tests.py` 每次评测执行以下步骤：
 
 1. **参数校验**：`lang` 必须已注册；`task` / `player` 只允许 `[A-Za-z0-9_-]`（防路径穿越）。
-2. **读取配置**：按「题目 > 语言 > 代码保底」解析时间/内存等限制（见 [配置系统](#配置系统)）。
+2. **读取配置**：按「题目 > 语言 > 代码保底」解析时间/内存等限制、I/O 模式与赛制（见 [配置系统](#配置系统)）。
 3. **断网检测**：`unshare -n -r true` 是否可用；不可用则降级并写入 `warnings`。
-4. **编译**：C++ 用 `g++ -O2 -std=c++17 ...`；Python 用 `py_compile` 做语法检查。
-5. **逐用例运行**：把 `tests/*.in` 按名字顺序跑，直到第一个非 AC。
+4. **编译**：按 `lang_spec.SUPPORTED[lang]["compile_cmd"]` 执行（C/C++ 用 gcc/g++，
+   Java 用 javac，C# 用 dotnet build，Rust 用 rustc，Go 用 go build，
+   Python/PHP/Ruby/Node 只做语法检查）。
+5. **逐用例运行**：把 `tests/*.in` 按文件名字典序跑；ACM 赛制遇到第一个非 AC 即停，
+   OI 赛制跑满全部测试点。输入按 `io:` 喂给 stdin 或写成 `<io_name>.in`。
 6. **判定**：退出码 / 信号 / 实测耗时 / 内存报错特征 → `AC / WA / TLE / MLE / RE / CE / IE`。
 7. **输出**：写 `result.json` 并打印到 stdout。
+
+---
+
+## 支持的语言
+
+`--lang` 的取值就是 `lang_spec.SUPPORTED` 的键：
+
+| `--lang` | 语言 | 扩展名 | 提交要求 | 编译 / 运行 | 内存限制方式 |
+| --- | --- | --- | --- | --- | --- |
+| `c` | C 17 | `.c` | 有 `main` | `gcc -O2 -std=c17` | `RLIMIT_AS` |
+| `cpp14` | C++14 | `.cpp` | — | `g++ -O2 -std=c++14` | `RLIMIT_AS` |
+| `cpp` | C++17 | `.cpp` | — | `g++ -O2 -std=c++17` | `RLIMIT_AS` |
+| `py` | Python 3 | `.py` | — | `python3 -S -E -s -B` | `RLIMIT_AS` |
+| `java` | Java 17 | `.java` | **必须 `public class Main`** | `javac` / `java` | `-Xmx`（不用 `RLIMIT_AS`） |
+| `rust` | Rust 2021 | `.rs` | — | `rustc --edition 2021 -O` | `RLIMIT_AS` |
+| `go` | Go | `.go` | `package main` | `go build` | `GOMEMLIMIT`（不用 `RLIMIT_AS`） |
+| `js` | Node.js | `.js` | — | `node --check` / `node` | `--max-old-space-size` |
+| `cs` | C# (.NET) | `.cs` | `Main` 或顶级语句 | `dotnet build` | `DOTNET_GCHeapHardLimit` |
+| `php` | PHP | `.php` | — | `php -l` / `php` | `RLIMIT_AS` |
+| `rb` | Ruby | `.rb` | — | `ruby -c` / `ruby` | `RLIMIT_AS` |
+
+> **为什么 Java / .NET / Go / Node 不套 `RLIMIT_AS`**：这几种运行时启动时就要预留
+> 数 GB 虚拟地址空间（JVM 的 code cache、V8 的指针压缩、CoreCLR 的 GC 段、Go 的 arena），
+> 实测 `RLIMIT_AS` 给到 2 GB 都起不来。它们改用各自的内存参数限制真实占用，
+> 超限时分别抛 `OutOfMemoryError` / `OutOfMemoryException` / `JavaScript heap out of memory`，
+> 评测器识别这些特征后判 `MLE`。Go 的 `GOMEMLIMIT` 是软限制，只能压 GC 频率，
+> **不保证**触发 `MLE`。
+
+各语言的默认限制（时间/内存/编译超时）都在 [`scripts/lang_spec.py`](scripts/lang_spec.py) 的
+`SUPPORTED[lang]["limits"]` 里，题目可以在 `meta.yml` 覆盖。
 
 ---
 
@@ -84,6 +126,22 @@ python scripts/run_tests.py \
 python scripts/run_tests.py --lang py --task TEST --player alice --source /tmp/main.py
 ```
 
+### 其他语言
+
+只换 `--lang` 和源文件即可（Java 要求 `public class Main`）：
+
+```bash
+python scripts/run_tests.py --lang c       --task TEST --player alice --source /tmp/main.c
+python scripts/run_tests.py --lang cpp14   --task TEST --player alice --source /tmp/main14.cpp
+python scripts/run_tests.py --lang java    --task TEST --player alice --source /tmp/Main.java
+python scripts/run_tests.py --lang rust    --task TEST --player alice --source /tmp/main.rs
+python scripts/run_tests.py --lang go      --task TEST --player alice --source /tmp/main.go
+python scripts/run_tests.py --lang js      --task TEST --player alice --source /tmp/main.js
+python scripts/run_tests.py --lang cs      --task TEST --player alice --source /tmp/main.cs
+python scripts/run_tests.py --lang php     --task TEST --player alice --source /tmp/main.php
+python scripts/run_tests.py --lang rb      --task TEST --player alice --source /tmp/main.rb
+```
+
 ### 允许联网（调试用）
 
 默认断网。调试需要联网时：
@@ -99,7 +157,7 @@ python scripts/run_tests.py --lang cpp --task TEST --player alice \
 
 | 参数 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `--lang` | ✅ | — | `cpp` 或 `py`（取自 `lang_spec.SUPPORTED`） |
+| `--lang` | ✅ | — | `c` / `cpp14` / `cpp` / `py` / `java` / `rust` / `go` / `js` / `cs` / `php` / `rb`（取自 `lang_spec.SUPPORTED`） |
 | `--task` | ✅ | — | 题目名，`[A-Za-z0-9_-]`；解析为 `problems/<lang>/<task>`，不存在时回退到 `problems/<task>` |
 | `--player` | ✅ | — | 选手名，`[A-Za-z0-9_-]` |
 | `--source` | ✅ | — | 提交源码路径 |
@@ -145,6 +203,10 @@ python scripts/run_tests.py --help
 | `fsize_mb` | int | 单文件写入上限（MB），**0 = 不限制** | `DEFAULT_FSIZE_MB = 0` |
 | `nproc` | int | 进程/线程数上限，**0 = 不限制** | `DEFAULT_NPROC = 0` |
 | `compare` | str | 比对模式：`full` / `normalize` / `line_by_line` / `token` | `DEFAULT_COMPARE = "normalize"` |
+| `io` | str | I/O 模式：`stdio`（标准输入输出）/ `file`（OI 式文件读写） | `DEFAULT_IO = "stdio"` |
+| `io_name` | str | 文件模式的题目文件名（不含扩展名），缺省 = `task` 名小写 | — |
+| `judge_mode` | str | `acm`（遇第一个非 AC 即停）/ `oi`（跑满全部测试点、按点给分） | `acm` |
+| `stop_on_first` | bool | `judge_mode` 的等价单键写法，`false` 即 OI 赛制 | `true` |
 | `limits` | dict | 按语言分组的上述数值键 | — |
 
 > 数值项都不接受负数语义上的特殊含义，`0` 只对 `fsize_mb` / `nproc` 表示“不设限”；
@@ -196,15 +258,48 @@ fsize_mb: 0     # 不限制写盘
 nproc: 0        # 不限制进程/线程
 ```
 
+### 示例 5：OI 式文件读写
+
+程序自己 `freopen("sum.in", "r", stdin)` / `freopen("sum.out", "w", stdout)`，
+评测器负责把输入写成 `sum.in`、运行后读 `sum.out` 比对：
+
+```yaml
+title: 序列求和
+points: 100
+io: file
+io_name: sum      # 不写则用 task 名小写，即题目目录名小写
+compare: line_by_line
+```
+
+- 文件写在本次评测的临时工作目录里，程序的工作目录就是它，直接用相对文件名即可。
+- 运行前会先删掉上一次留下的 `sum.out`；程序没生成 `sum.out` 时按**空输出**比对，
+  并在 `warnings` 里提示（避免“没写文件”被静默当成 0 分 WA 而查不出原因）。
+- `io: stdio`（默认）就是常规的标准输入输出，程序从 stdin 读、往 stdout 写。
+
+### 示例 6：OI 赛制（跑满所有测试点、按点给分）
+
+```yaml
+points: 100
+judge_mode: oi    # 等价于 stop_on_first: false
+compare: line_by_line
+```
+
+默认的 ACM 赛制遇到第一个非 AC 用例就停（省时间）；切成 `oi` 后会跑完所有测试点，
+每个测试点单独计分，例如 5 个点错 1 个 → `score = 80.0`、`verdict` 仍是 `WA`
+（`verdict` 取**第一个**非 AC 用例的判定，`tests[]` 里能看到完整的逐点结果）。
+
+> `judge_mode` 和 `stop_on_first` 都支持按语言分别指定，
+> 例如 `stop_on_first: {py: false, cpp: true}`。
+
 ### 语言配置（`scripts/lang_spec.py`）
 
-每种语言包含：
+每种语言是一个字典，除 `limits` 外都可以省：
 
 ```python
 "cpp": {
     "ext": ".cpp",                 # 源文件扩展名
-    "compile_cmd": [...],          # 编译命令模板，{src} 源文件、{bin} 产物
-    "run_cmd": ["{bin}"],          # 运行命令模板，{src} 源文件、{bin} 产物
+    "compile_cmd": [...],          # 编译命令模板；None = 只做语法检查
+    "run_cmd": ["{bin}"],          # 运行命令模板
     "limits": {                    # 第 2 层配置（题目未指定时生效）
         "tle_ms": 1000,
         "ml_mb": 256,
@@ -215,14 +310,41 @@ nproc: 0        # 不限制进程/线程
 }
 ```
 
+命令模板支持的占位符：
+
+| 占位符 | 含义 |
+| --- | --- |
+| `{src}` | 源文件绝对路径 |
+| `{bin}` | 编译产物绝对路径（`<workdir>/main`） |
+| `{workdir}` | 本次评测的临时工作目录 |
+| `{ml_mb}` | 本次生效的内存限制（MB） |
+| `{mem_opt}` | 展开为 0 或 1 个参数，取自 `mem_flag`（`ml_mb > 0` 时才展开） |
+
+可选字段：
+
+| 字段 | 作用 |
+| --- | --- |
+| `src_name` | 固定源文件名，默认 `main{ext}`。Java 必须 `Main.java` |
+| `aux_files` | 编译前写入工作目录的附加文件，内容支持 `{tfm}` / `{workdir}`（C# 的 `.csproj` 用它） |
+| `mem_flag` | `{mem_opt}` 展开的模板，如 `-Xmx{ml_mb}m` |
+| `env` | 运行时追加的环境变量，值支持 `{ml_mb}` 与 `{ml_mb_hex}`；依赖内存的变量在 `ml_mb <= 0` 时不会设置 |
+| `rlimit_as` | 是否施加 `RLIMIT_AS`，默认 `True`。JVM / .NET / Go / V8 必须设 `False` |
+
 `compile_cmd = None` 表示该语言不需要编译（如 Python，只做语法检查）。
 
 ### 新增一门语言
 
-1. 在 `SUPPORTED` 里加一项，填 `ext` / `compile_cmd` / `run_cmd` / `limits`。
+1. 在 `SUPPORTED` 里加一项，填 `ext` / `compile_cmd` / `run_cmd` / `limits`
+   （需要的话再补 `src_name` / `aux_files` / `mem_flag` / `env` / `rlimit_as`）。
 2. 在 `.github/workflows/judge.yml` 的 `Prepare source` 步骤里，`case "$LANG_TYPE"` 增加分支，
    把扩展名对应上（`--lang` 的取值直接用 `SUPPORTED` 的键）。
-3. 跑一次评测验证。
+3. 如果 runner 镜像里没有这套工具链，再加一个 `setup-*` 步骤
+   （参考已有的 `Setup Java` / `Setup .NET`，都带 `if: github.event.client_payload.lang == '...'`）。
+4. 本地跑一次 `--lang <新语言> --task TEST` 验证；注意 `PATH` 是继承宿主的，
+   本地装在 `~/.cargo/bin`、`~/.nvm/...` 之类的工具也能找到。
+
+> runner 镜像（ubuntu-latest）自带：gcc/g++、Python、Node、PHP、Ruby、Go、Rust；
+> Java 与 .NET 由工作流里的 `setup-java` / `setup-dotnet` 安装。
 
 ---
 
@@ -232,22 +354,25 @@ nproc: 0        # 不限制进程/线程
 
 ### 1. 建目录
 
-题目必须放在 **语言目录** 下：`problems/<lang>/<TASK>/`，`<lang>` 取 `lang_spec.SUPPORTED` 的键
-（当前为 `cpp` / `py`），`<TASK>` 只能用 `[A-Za-z0-9_-]`。
+`<TASK>` 只能用 `[A-Za-z0-9_-]`。数据有两种放法，评测器**先找语言目录、再回退到共用目录**：
 
 ```bash
+# 推荐：所有语言共用一套数据
+mkdir -p problems/SUM/tests
+
+# 可选：某门语言要单独一套数据（同名键会覆盖共用 meta.yml）
 mkdir -p problems/cpp/SUM/tests
-mkdir -p problems/py/SUM/tests     # Python 要单独评就建；不需要就跳过
 ```
 
-两套目录里的用例可以完全一样（内容重复很少），也可以分别定制。
-不想重复时把用例放共用的 `problems/SUM/tests/`，评测器在两处都找不到语言目录时会自动回退，
-并在 `warnings` 里提示“已回退到共用目录”。
+共用目录的好处是 11 种语言只维护一份用例；只有确实需要给某门语言不同的限制或不同的
+测试数据时，才建 `problems/<lang>/<TASK>/`。
+
+实际用的是哪份目录会写进 `result.json` 的 `problem_dir` 字段，不用猜。
 
 ### 2. 放用例
 
 ```
-problems/cpp/SUM/tests/
+problems/SUM/tests/
 ├── 1.in      # 输入
 ├── 1.ans     # 期望输出
 ├── 2.in
@@ -255,16 +380,16 @@ problems/cpp/SUM/tests/
 ```
 
 ```bash
-cat > problems/cpp/SUM/tests/1.in <<'EOF'
+cat > problems/SUM/tests/1.in <<'EOF'
 5
 1 2 3 4 5
 EOF
-cat > problems/cpp/SUM/tests/1.ans <<'EOF'
+cat > problems/SUM/tests/1.ans <<'EOF'
 15
 EOF
 
-printf '3\n-1 0 1\n'   > problems/cpp/SUM/tests/2.in
-printf '0\n'            > problems/cpp/SUM/tests/2.ans
+printf '3\n-1 0 1\n'   > problems/SUM/tests/2.in
+printf '0\n'            > problems/SUM/tests/2.ans
 ```
 
 规则：
@@ -272,15 +397,16 @@ printf '0\n'            > problems/cpp/SUM/tests/2.ans
 - 只看 `*.in`，同名 `.ans` 是期望输出（**缺失 = 空答案**，容易误判 `AC`，正式题务必建）。
 - 用例顺序是 **文件名字典序**（`sorted()`），所以 `1, 10, 2, 3` 会按 `1, 10, 2, 3` 执行。
   想按数字顺序就补零：`01.in` `02.in` `10.in`；文件后缀不是 `.in` 的会被忽略。
-- 默认遇到第一个非 `AC` 用例就停，后面的不跑、不计分。
+- 默认（ACM 赛制）遇到第一个非 `AC` 用例就停，后面的不跑、不计分；
+  想跑满全部测试点、按点给分，用 `judge_mode: oi`（见[示例 6](#示例-6oi-赛制跑满所有测试点按点给分)）。
 - 每题至少一个 `.in`，否则 `IE: 没有找到测试用例`。
 
 ### 3. 写 `meta.yml`（可选）
 
-最小可用版本是什么都不写（全靠语言默认：`cpp` / `py` 都是 1s / 256MB，`points` 100，`compare` `normalize`）。推荐至少写清限制：
+最小可用版本是什么都不写（全靠语言默认：C/C++ 1s / 256MB，Java、C# 3s / 512MB，其余 2s 左右，`points` 100，`compare` `normalize`）。推荐至少写清限制：
 
 ```yaml
-# problems/cpp/SUM/meta.yml
+# problems/SUM/meta.yml
 title: 序列求和
 points: 100
 compare: line_by_line
@@ -294,6 +420,7 @@ limits:
 
 - 输出可能有多种合法写法 → 用 `token`（按空白切词比较）或 `line_by_line`。
 - Python 常数太紧 → 在 `limits.py` 下单独放大 `tle_ms`，而不是把全局值调到两者都离谱。
+- Java / C# 启动慢 → 它们的时间限制默认已经是 3s，按需再在 `limits.java` 下放宽。
 
 ### 4. 本地验证
 
@@ -348,16 +475,22 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 
 ### 检查清单
 
-- [ ] 目录是 `problems/<lang>/<TASK>/tests/`，不是 `problems/<TASK>/data/`
+- [ ] 目录是 `problems/<TASK>/tests/` 或 `problems/<lang>/<TASK>/tests/`，不是 `.../data/`
 - [ ] 每个 `N.in` 都有 `N.ans`（空答案会误判 `AC`）
 - [ ] 用例名位数统一（`01/02/10`），避免字典序打乱顺序
-- [ ] `meta.yml` 里的语言键与 `SUPPORTED` 一致（`cpp` / `py`，不是 `c++`）
+- [ ] `meta.yml` 里的语言键与 `SUPPORTED` 一致（`cpp` / `cpp14` / `c` / `java`…，不是 `c++`）
+- [ ] 用了 `io: file` 的话，程序的读写文件名与 `io_name` 一致
+- [ ] 需要部分分就写 `judge_mode: oi`，否则第一个错点之后不再评测
 - [ ] 本地用错误答案跑出过 `WA`，确认判题真的在检查输出
 - [ ] 本地 `limits` 回显与预期一致；CI 上再跑一次确认（本地没有 `unshare` 时是降级模式）
 
 ---
 
 ## 判定结果<a id="jump"></a>
+
+> 计分与赛制：`verdict` 只表示“第一个非 AC 用例的失败类型”，具体得了多少分看 `score`
+> 与 `tests[]`。`judge_mode: oi` 会跑满全部测试点，例如 5 个点错 1 个 → `verdict = WA`、
+> `score = 80.0`。
 
 ### verdict 一览
 
@@ -385,8 +518,8 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 | TLE | `TLE` | `SIGXCPU`/`SIGALRM`，或 wall clock 超过 `tle_ms` |
 | MLE | `MLE` | `SIGKILL`，或非正常退出且 stderr 命中 `bad_alloc`/`MemoryError` 等特征 |
 | OLE | **无** | 没有输出上限：写 64 MB 也只会判 `WA`（实测 90 ms）。需要 OLE 时要自行改读循环加计数 |
-| PC | **无** | 部分分只体现在 `score`（如 4 例 90 分错 1 例 → `score=22.5`），`verdict` 仍是 `WA`；且默认遇首个失败用例即停，要跑满需把 `break` 改成 `continue` |
-| UKE | **无** | 用 `IE` 代替：评测侧故障（题目/用例目录缺失、语言不支持、编译流程异常等）一律 `IE` |
+| PC | **无** | 部分分只体现在 `score`（如 4 例 90 分错 1 例 → `score=22.5`），`verdict` 仍是 `WA`；默认 ACM 赛制遇首个失败用例即停，要跑满全部点用 `judge_mode: oi` |
+| UKE | **无** | 用 `IE` 代替：评测侧故障（题目/用例目录缺失、语言不支持、编译流程异常、缺工具链等）一律 `IE` |
 
 反过来，`IE` 是洛谷没有的状态，用来区分“选手的错”和“评测器/题目配置的错”。
 另：部分 OJ 的 `PE`（格式错误）这里也没有，空白与换行差异已由 `normalize`/`line_by_line`/`token` 吸收。
@@ -467,7 +600,7 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `lang` | ✅ | `cpp` / `py` |
+| `lang` | ✅ | `c` / `cpp14` / `cpp` / `py` / `java` / `rust` / `go` / `js` / `cs` / `php` / `rb` |
 | `task` | ✅ | 题目目录名 |
 | `player` | ✅ | 选手名 |
 | `source_content` | ✅ | **base64 编码**的源码（注意：不是 `source`） |
@@ -718,6 +851,10 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
   "max_time_ms": 3,
   "network_disabled": true,
   "warnings": [],
+  "io": "stdio",
+  "io_name": "",
+  "judge_mode": "acm",
+  "problem_dir": "problems/TEST",
   "limits": {
     "tle_ms": 1000,
     "ml_mb": 512,
@@ -739,10 +876,15 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | `time_ms` / `max_time_ms` | 所有已运行用例耗时之和 / 最大单个用例耗时 |
 | `network_disabled` | 本次是否真的断网 |
 | `warnings` | 降级信息（如 `unshare` 不可用原因） |
+| `io` / `io_name` | 本次生效的 I/O 模式；文件模式下 `io_name` 是题目文件名 |
+| `judge_mode` | `acm`（遇错即停）/ `oi`（跑满全部测试点） |
+| `problem_dir` | 实际使用的题目目录（语言目录或共用目录） |
 | `limits` | **本次实际生效**的限制与比对模式，便于核对配置优先级 |
 
-计分规则：`per_test_score = points / 用例数`；遇到第一个非 AC 用例即停止，
-`score` 为已通过用例的分数之和（要跑完全部用例，把 `run_tests.py` 里的 `break` 改成 `continue`）。
+计分规则：`per_test_score = points / 用例数`，`score` 为已通过用例的分数之和
+（总分用未舍入的分值累加后再保留两位，100 分 3 个用例全对是 `100.0` 而不是 `99.99`）。
+ACM 赛制遇到第一个非 AC 用例即停止；OI 赛制（`judge_mode: oi`）跑满全部测试点。
+`verdict` 始终取**第一个**非 AC 用例的判定，逐点结果看 `tests[]`。
 
 ---
 
@@ -752,7 +894,8 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | --- | --- |
 | 空 `.ans` + 不输出的程序 → `AC` | `line_by_line`/`normalize` 会把空答案和空输出都规整为空列表。写调试用例时故意为之即可，正式题务必填答案 |
 | `.ans` 缺失 → 按空答案比对 | 不报错，避免用例未准备好时整体 IE |
-| 一个用例失败即中止 | 见上，`break` 可改 `continue` |
+| 一个用例失败即中止 | 默认 ACM 赛制；需要跑满全部测试点用 `judge_mode: oi` |
+| Java / .NET / Go / Node 不受 `RLIMIT_AS` 约束 | 这些运行时启动就要预留数 GB 虚拟地址空间，改为 `-Xmx` / `DOTNET_GCHeapHardLimit` / `GOMEMLIMIT` / `--max-old-space-size`；Go 的是软限制，可能压不住 |
 | `sleep` 也会 `TLE` | wall clock 判定生效，不再只看 CPU |
 | 内存超限是 `MLE` 而非 `RE` | 通过 stderr 特征识别 `bad_alloc`/`MemoryError`，且要求进程非正常退出；正常退出只在 stderr 里提到这些词不会被误判 |
 | 答案/输出不是合法 UTF-8 | 按替换字符比较并写进 `warnings`，既不会让评测崩溃，也不会把乱码吞成空串而误判 `AC` |
@@ -762,7 +905,12 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | 中文警告在 Windows 控制台乱码 | 控制台代码页问题，不影响 `result.json`（UTF-8） |
 | `unshare` 不可用时只警告 | `network_disabled: false` + `warnings` 说明；CI 里已用前置步骤强制可断网 |
 | 整个 job 15 分钟超时 | `timeout-minutes: 15`；用例过多或程序卡在无法杀掉的状态时会在这里被截断 |
-| 子进程只能看到有限的环境变量 | `_clean_env()` 只给 `PATH` / `HOME=TMPDIR=工作目录` / `LANG=C.UTF-8` 等，不继承 `GITHUB_TOKEN` 之类的变量 |
+| 子进程只能看到有限的环境变量 | `_clean_env()` 只给 `PATH`（继承宿主，工具链靠它定位）/ `HOME=TMPDIR=工作目录` / `LANG=C.UTF-8` 等，不继承 `GITHUB_TOKEN` 之类的变量 |
+| Java 只能提交 `public class Main` | Java 要求公有类名与文件名一致，评测器把源文件固定存成 `Main.java` |
+| 文件模式没写 `.out` | 按空输出比对并写进 `warnings`，不会静默消失 |
+| 缺工具链 → `IE` 而不是 `CE` | 编译命令找不到可执行文件属于评测环境问题，`compile_msg` 会写明“编译器/解释器不存在” |
+| C# 首次编译较慢 | `dotnet build` 单文件工程约 5~10 s（冷启动），`compile_tle` 默认 180 s |
+| 答案分与总分的小差异 | `tests[].score` 按两位小数展示，总分用未舍入分值累加后再舍入 |
 
 ---
 
@@ -849,17 +997,56 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | 程序 `fork` 后父进程立刻退出，子进程 `sleep(120)` 且持有 stdout | 评测仍在 `time_ms ≈ 1008` 返回 `TLE`，**不会被孤儿进程拖住** |
 | 说明 | 超时只对直接子进程发 `SIGKILL`（也不建进程组），孤儿进程不会回收但已无法影响本次判定；正式题请避免依赖子进程行为 |
 
+
+### 多语言
+
+同一道 `TEST`（5 个用例，共用 `problems/TEST/`）在 ubuntu 24.04 / 4 vCPU 上实测：
+
+| 语言 | 结果 | 5 个用例总耗时 | 备注 |
+| --- | --- | --- | --- |
+| `c` | `AC` 100 | ≈ 20 ms | `gcc -O2 -std=c17` |
+| `cpp14` | `AC` 100 | ≈ 26 ms | 泛型 lambda（C++14 特性）编译通过 |
+| `cpp` | `AC` 100 | ≈ 25 ms | — |
+| `py` | `AC` 100 | ≈ 200 ms | 仅做 `py_compile` 语法检查 |
+| `java` | `AC` 100 | ≈ 450 ms | 每用例 JVM 启动 ≈ 90 ms，故默认 tle 3 s |
+| `js` | `AC` 100 | ≈ 250 ms | 只做 `node --check` |
+| `cs` | `AC` 100 | ≈ 200 ms | 编译约 5~6 s，运行很快 |
+| `rb` | `AC` 100 | ≈ 430 ms | 只做 `ruby -c` |
+| `rust` / `go` / `php` | 未在本机实测 | — | 本机缺 go/php，rustup 无默认 toolchain；CI 镜像自带 |
+
+状态判定补充实测：
+
+| 场景 | 结果 |
+| --- | --- |
+| Java 分配超过 `-Xmx` | `MLE`（stderr 命中 `OutOfMemoryError`） |
+| Node 分配超过 `--max-old-space-size` | `MLE`（`SIGABRT` + `JavaScript heap out of memory`） |
+| C++ 超过 `RLIMIT_AS` | `MLE`（`SIGABRT` + `bad_alloc`） |
+| 缺工具链（未装 go） | `IE`，`compile_msg: 编译器/解释器不存在` |
+
+### OI 模式
+
+| 场景 | 结果 |
+| --- | --- |
+| `io: file` + 正确的 `freopen` 程序 | `AC` 100，`io_name` 回显 `fio` |
+| `io: file` + 不写 `.out` 的程序 | `WA`，`warnings` 有“未生成输出文件” |
+| `judge_mode: oi` + 第 2 个点错 | 5 个点全跑，`score = 80.0`，`verdict = WA`，`tests[]` 完整 |
+| `judge_mode: acm`（默认） | 跑 1 个点即停，`score = 0` |
+
 ---
 
 ## 排错
 
 | 症状 | 排查 |
 | --- | --- |
-| `IE: 题目目录不存在` | 检查 `problems/<lang>/<TASK>/`（或共用的 `problems/<TASK>/`），大小写敏感；报错信息里有完整路径 |
-| `IE: 测试用例目录不存在` | 需要 `problems/<lang>/<TASK>/tests/`，不是 `data/` |
-| 警告“已回退到共用目录” | 该语言目录下没有这个题，用的是 `problems/<TASK>` 的共用数据 |
+| `IE: 题目目录不存在` | 先看 `problems/<lang>/<TASK>/`，再回退 `problems/<TASK>/`；大小写敏感，报错信息里有完整路径 |
+| `IE: 测试用例目录不存在` | 需要 `tests/` 子目录，不是 `data/` |
+| 不清楚用的是哪份数据 | 看 `result.json` 的 `problem_dir` 字段 |
 | `IE: 没有找到测试用例` | `tests/` 里没有 `*.in` |
-| `CE` 但本地能编译 | 线上用 `g++ -std=c++17 -O2`；检查是否用了本地扩展/更高标准 |
+| `CE` 但本地能编译 | 线上标准：C++17（`cpp`）/ C++14（`cpp14`）/ C17（`c`）；`cpp` 提交里用了 C++20 特性会 CE |
+| Java 报 `class Main is public, should be declared in a file named Main.java` | 提交里必须是 `public class Main`，且不加 `package` |
+| Rust/Go 报 `编译器/解释器不存在`（`IE`） | runner 缺工具链；本地装好或确认 CI 镜像，Java/.NET 走 `setup-*` 步骤 |
+| C# 报 `NETSDK1045`（SDK 不支持目标框架） | 工作流 `setup-dotnet` 的版本与代码里探测的 TFM 不一致，改 `dotnet-version` |
+| 文件模式一直 `WA` | 确认程序写的是 `io_name` 指定的文件名、且写在当前工作目录（相对路径）；看 `warnings` 是否有“未生成输出文件” |
 | 结果里 `limits` 和预期不符 | 按 [优先级](#优先级) 检查：`limits.<lang>` → 全局键 → 语言默认 |
 | `network_disabled: false` | `unshare` 不可用，看 `warnings`；CI 需确认 `Enable network isolation` 步骤通过 |
 | push 被拒 `without workflow scope` | token 需要 **Workflows: Read and write** 权限 |
