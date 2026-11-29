@@ -11,7 +11,7 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 按点给分）、**ioi**（跑满 + 按 `subtasks` 子任务计分）、**acm**（遇到第一个非 AC 即停）。
 子任务内部默认**按通过的测试点比例给分**（过 k/n 个点拿 k/n 的分），也可以切标准 IOI 的捆绑式。
 
-[OJ客户端开发者从此处开始阅读](#jump)
+[OJ客户端开发者看这里](OJDEV.md)
 
 最近一次运行：[![Judge](https://github.com/QWCIF/qwoi/actions/workflows/judge.yml/badge.svg)](https://github.com/QWCIF/qwoi/actions/workflows/judge.yml)
 
