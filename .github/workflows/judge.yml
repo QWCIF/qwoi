@@ -23,6 +23,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Checkout problem data
+        uses: actions/checkout@v4
+        with:
+          repository: QWCIF/qwoi-problems
+          ref: main
+          token: ${{ secrets.QWOI_PROBLEMS_TOKEN }}
+          path: problems-source
+          persist-credentials: false
+    
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -127,7 +136,8 @@ jobs:
             --task "$TASK" \
             --source "$SOURCE_FILE" \
             --player "$PLAYER" \
-            --out "out/result.json"
+            --out "out/result.json" \
+            --problems /tmp/judge_problems
 
       - name: Upload result
         if: always()
