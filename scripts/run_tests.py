@@ -49,6 +49,10 @@ from lang_spec import (  # noqa: E402
     DEFAULT_SUBTASK_MODE,
 )
 
+# 进程启动时的真实 HOME：工具链（rustup / cargo）装在它下面，
+# 评测时 HOME 会被换成临时目录，需要靠它把工具链位置指回去
+_ORIG_HOME = os.environ.get("HOME", "")
+
 # 安全字符校验正则
 _SAFE_NAME_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 # io_name 会拼进文件路径，只允许安全字符
@@ -168,6 +172,13 @@ def _clean_env(workdir: str, for_compile: bool = False,
         # 编译时可能需要更多环境
         env["CC"] = "gcc"
         env["CXX"] = "g++"
+        # rustup / cargo 的工具链装在 $HOME 下，HOME 被换成临时目录后
+        # rustup shim 会报 "no default toolchain configured"，这里指回原路径
+        if _ORIG_HOME:
+            env["RUSTUP_HOME"] = (os.environ.get("RUSTUP_HOME")
+                                  or os.path.join(_ORIG_HOME, ".rustup"))
+            env["CARGO_HOME"] = (os.environ.get("CARGO_HOME")
+                                 or os.path.join(_ORIG_HOME, ".cargo"))
 
     # 语言级环境变量（如 Go 的 GOMEMLIMIT、.NET 的 DOTNET_GCHeapHardLimit）
     conf = SUPPORTED.get(lang) or {}
