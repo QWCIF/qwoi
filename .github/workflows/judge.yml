@@ -151,6 +151,7 @@ jobs:
 
           VERDICT=$(python -c "import json; print(json.load(open('out/result.json'))['verdict'])")
           SCORE=$(python -c "import json; print(json.load(open('out/result.json'))['score'])")
+          MEM_MB=$(python -c "import json; print(round((json.load(open('out/result.json')).get('max_mem_kb') or 0) / 1024, 1))")
           PLAYER=$(python -c "import json; print(json.load(open('out/result.json'))['player'])")
           TASK=$(python -c "import json; print(json.load(open('out/result.json'))['task'])")
 
@@ -165,7 +166,7 @@ jobs:
             *)   EMOJI="❓" ;;
           esac
 
-          COMMENT="$EMOJI **$PLAYER** - $TASK: $VERDICT ($SCORE 分) | Run #${{ github.run_number }}"
+          COMMENT="$EMOJI **$PLAYER** - $TASK: $VERDICT ($SCORE 分) | ${MEM_MB} MB | Run #${{ github.run_number }}"
           echo "$COMMENT"
 
           ISSUE_NUM="${{ github.event.client_payload.issue_number }}"

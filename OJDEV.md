@@ -289,7 +289,7 @@ gh run view <run_id> --log | grep 评测
 若 `client_payload` 带 `issue_number`，工作流会用 `GITHUB_TOKEN` 在该 Issue 下评论：
 
 ```
-✅ **alice** - TEST: AC (100.0 分) | Run #24
+✅ **alice** - TEST: AC (100.0 分) | 21.3 MB | Run #24
 ```
 
 `VERDICT` 的 emoji 映射见 `judge.yml` 的 `Comment result` 步骤。
@@ -329,12 +329,14 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
       "verdict": "AC",
       "score": 100.0,
       "time_ms": 3,
+      "mem_kb": 3120,
       "signal": 0
     }
   ],
   "compile_msg": "",
   "time_ms": 3,
   "max_time_ms": 3,
+  "max_mem_kb": 3120,
   "network_disabled": true,
   "warnings": [],
   "io": "stdio",
@@ -362,6 +364,7 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | `tests[].signal` | 终止信号编号，0 表示正常退出 |
 | `compile_msg` | 编译/语法错误输出（`CE` 时） |
 | `time_ms` / `max_time_ms` | 所有已运行用例耗时之和 / 最大单个用例耗时 |
+| `max_mem_kb` / `tests[].mem_kb` | 峰值内存（KB，取 `ru_maxrss`）：所有用例的最大值 / 每个用例各自的值；非 POSIX 平台为 `null` |
 | `network_disabled` | 本次是否真的断网 |
 | `warnings` | 降级信息（如 `unshare` 不可用原因） |
 | `io` / `io_name` | 本次生效的 I/O 模式；文件模式下 `io_name` 是题目文件名 |

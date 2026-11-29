@@ -589,6 +589,68 @@ def _looks_like_oom(stderr: bytes) -> bool:
     return any(marker in stderr for marker in _OOM_MARKERS)
 
 
+def _spawn_and_wait(cmd, feed, tle_ms, workdir, env, preexec):
+    """启动子进程并等它结束，顺带取峰值内存。
+
+    POSIX 上用 os.wait4 拿 rusage（ru_maxrss，单位 KB）；没有 wait4 的平台
+    （Windows）退化为 subprocess.run，内存记为 None。
+    """
+    start = time.perf_counter()
+    if not hasattr(os, "wait4"):
+        try:
+            r = subprocess.run(
+                cmd, input=feed, capture_output=True, timeout=tle_ms / 1000.0,
+                cwd=workdir, env=env, preexec_fn=preexec,
+            )
+        except subprocess.TimeoutExpired as e:
+            return {"stdout": e.stdout or b"", "stderr": e.stderr or b"",
+                    "exit_code": -1,
+                    "time_ms": int((time.perf_counter() - start) * 1000),
+                    "mem_kb": None, "timed_out": True}
+        return {"stdout": r.stdout, "stderr": r.stderr, "exit_code": r.returncode,
+                "time_ms": int((time.perf_counter() - start) * 1000),
+                "mem_kb": None, "timed_out": False}
+
+    fin = tempfile.TemporaryFile()
+    fout = tempfile.TemporaryFile()
+    ferr = tempfile.TemporaryFile()
+    fin.write(feed)
+    fin.seek(0)
+    proc = subprocess.Popen(cmd, stdin=fin, stdout=fout, stderr=ferr,
+                            cwd=workdir, env=env, preexec_fn=preexec)
+    deadline = start + tle_ms / 1000.0
+    timed_out = False
+    ru = None
+    wstatus = 0
+    while True:
+        pid, wstatus, ru = os.wait4(proc.pid, os.WNOHANG)
+        if pid == proc.pid:
+            break
+        if time.perf_counter() >= deadline:
+            timed_out = True
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            pid, wstatus, ru = os.wait4(proc.pid, 0)
+            break
+        time.sleep(0.002)
+    elapsed_ms = int((time.perf_counter() - start) * 1000)
+    if os.WIFSIGNALED(wstatus):
+        proc.returncode = -os.WTERMSIG(wstatus)
+    else:
+        proc.returncode = os.WEXITSTATUS(wstatus)
+    fout.seek(0)
+    ferr.seek(0)
+    stdout = fout.read()
+    stderr = ferr.read()
+    for f in (fin, fout, ferr):
+        f.close()
+    return {"stdout": stdout, "stderr": stderr, "exit_code": proc.returncode,
+            "time_ms": elapsed_ms, "mem_kb": ru.ru_maxrss if ru else None,
+            "timed_out": timed_out}
+
+
 def run_one(
     lang: str,
     binary: str,
@@ -614,6 +676,7 @@ def run_one(
         "exit_code": -1,
         "signal": 0,
         "time_ms": 0,
+        "mem_kb": None,
         "verdict": "IE",
         "out_missing": False,
     }
@@ -665,22 +728,17 @@ def run_one(
     # RLIMIT_AS 会让它们直接起不来，故这些语言跳过 RLIMIT_AS
     rlimit_ml = ml_mb if conf.get("rlimit_as", True) else 0
 
-    start = time.perf_counter()
     try:
-        r = subprocess.run(
-            cmd,
-            input=feed,
-            capture_output=True,
-            # wall clock 上限就是 tle_ms 本身，不再额外放宽
-            timeout=tle_ms / 1000.0,
-            cwd=workdir,
-            env=_clean_env(workdir, lang=lang, ml_mb=ml_mb),
-            preexec_fn=lambda: set_limits(tle_ms, rlimit_ml, fsize_mb, nproc),
+        # wall clock 上限就是 tle_ms 本身，不再额外放宽
+        r = _spawn_and_wait(
+            cmd, feed, tle_ms, workdir,
+            _clean_env(workdir, lang=lang, ml_mb=ml_mb),
+            lambda: set_limits(tle_ms, rlimit_ml, fsize_mb, nproc),
         )
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
+        elapsed_ms = r["time_ms"]
 
         # 文件模式：程序输出以 .out 为准，stdout 丢弃
-        stdout = r.stdout
+        stdout = r["stdout"]
         out_missing = False
         if use_file_io:
             if os.path.exists(out_file):
@@ -692,17 +750,19 @@ def run_one(
 
         # 判断是否被信号杀死
         sig = 0
-        exit_code = r.returncode
+        exit_code = r["exit_code"]
         if exit_code < 0:
             sig = -exit_code
 
-        # 判定顺序：CPU 超时信号 > OOM > 其他信号 > 非零退出 > wall 超时
-        if sig in (signal.SIGXCPU, signal.SIGALRM):
+        # 判定顺序：评测器主动杀掉（wall 超时）> CPU 超时信号 > OOM > 其他信号 > 非零退出 > wall 超时
+        if r["timed_out"]:
+            verdict = "TLE"
+        elif sig in (signal.SIGXCPU, signal.SIGALRM):
             verdict = "TLE"
         elif sig == signal.SIGKILL:
             # 被 OOM killer 杀掉时只可能是内存问题
             verdict = "MLE"
-        elif exit_code != 0 and _looks_like_oom(r.stderr):
+        elif exit_code != 0 and _looks_like_oom(r["stderr"]):
             # RLIMIT_AS 触发的是 bad_alloc / MemoryError / SIGABRT，不是 SIGKILL；
             # JVM / .NET / Node 的 OOM 也是往 stderr 打特征串。
             # 必须同时是非正常退出，否则正常结束的程序只要 stderr 提到 bad_alloc 就会被误判。
@@ -719,36 +779,19 @@ def run_one(
 
         return {
             "stdout": stdout,
-            "stderr": r.stderr,
+            "stderr": r["stderr"],
             "exit_code": exit_code,
             "signal": sig,
             "time_ms": elapsed_ms,
+            "mem_kb": r["mem_kb"],
             "verdict": verdict,
             "out_missing": out_missing,
         }
 
-    except subprocess.TimeoutExpired as e:
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
-        return {
-            "stdout": e.stdout or b"",
-            "stderr": e.stderr or b"",
-            "exit_code": -1,
-            "signal": 0,
-            "time_ms": elapsed_ms,
-            "verdict": "TLE",
-            "out_missing": False,
-        }
     except Exception as e:
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
-        return {
-            "stdout": b"",
-            "stderr": str(e).encode("utf-8", "ignore"),
-            "exit_code": -1,
-            "signal": 0,
-            "time_ms": elapsed_ms,
-            "verdict": "IE",
-            "out_missing": False,
-        }
+        _ie["stderr"] = str(e).encode("utf-8", "ignore")
+        _ie["verdict"] = "IE"
+        return _ie
 
 
 # ==================== 主评测流程 ====================
@@ -774,6 +817,7 @@ def judge(
         "compile_msg": "",
         "time_ms": 0,
         "max_time_ms": 0,
+        "max_mem_kb": 0,
         "network_disabled": False,
         "warnings": [],
         "limits": {},
@@ -929,6 +973,7 @@ def judge(
         test_verdicts = {}
         total_time = 0
         max_time = 0
+        max_mem = 0
         raw_total = 0.0
 
         for test_name in test_files:
@@ -975,6 +1020,8 @@ def judge(
 
             total_time += run_result["time_ms"]
             max_time = max(max_time, run_result["time_ms"])
+            test_mem = run_result.get("mem_kb") or 0
+            max_mem = max(max_mem, test_mem)
 
             test_verdict = run_result["verdict"]
             test_score = 0.0
@@ -1003,6 +1050,7 @@ def judge(
                 # IOI 赛制下分数记在子任务上，逐点 score 只是信息位
                 "score": 0.0 if subtasks else round(test_score, 2),
                 "time_ms": run_result["time_ms"],
+                "mem_kb": run_result.get("mem_kb"),
                 "signal": run_result["signal"],
             }
             if subtasks:
@@ -1043,6 +1091,7 @@ def judge(
             result["score"] = round(raw_total, 2)
         result["time_ms"] = total_time
         result["max_time_ms"] = max_time
+        result["max_mem_kb"] = max_mem
 
         # 最终判定
         if result["tests"] and all(t["verdict"] == "AC" for t in result["tests"]):
