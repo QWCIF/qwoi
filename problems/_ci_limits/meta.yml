@@ -1,5 +1,4 @@
 points: 100
 compare: line_by_line
-limits:
-  tle_ms: 1234
-  ml_mb: 321
+tle_ms: 1234
+ml_mb: 321
