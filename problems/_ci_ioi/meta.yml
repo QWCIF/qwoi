@@ -1,0 +1,9 @@
+points: 100
+compare: line_by_line
+subtasks:
+  - id: 1
+    points: 30
+    tests: ["1", "2"]
+  - id: 2
+    points: 70
+    tests: ["3", "4", "5"]

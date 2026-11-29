@@ -1,0 +1,3 @@
+points: 100
+compare: line_by_line
+judge_mode: acm

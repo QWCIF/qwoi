@@ -1,5 +1,31 @@
 # OJ 客户端开发者一篇就好
 
+## 目录
+
+- [判定结果](#判定结果)
+  - [verdict 一览](#verdict-一览)
+  - [与洛谷状态对照](#与洛谷状态对照)
+  - [时间判定细节](#时间判定细节)
+  - [内存判定细节](#内存判定细节)
+- [触发评测的所有方式](#触发评测的所有方式)
+  - [client_payload 字段](#client_payload-字段)
+  - [方式 1：GitHub CLI](#方式-1github-cli)
+  - [方式 2：curl](#方式-2curl)
+  - [方式 3：PowerShell](#方式-3powershell)
+  - [方式 4：Python](#方式-4python)
+  - [方式 5：任意 HTTP 客户端](#方式-5任意-http-客户端)
+  - [Token 权限](#token-权限)
+  - [触发后如何定位这次运行](#触发后如何定位这次运行)
+- [获取评测结果的所有方式](#获取评测结果的所有方式)
+  - [1. 本地 `result.json`](#1-本地-resultjson)
+  - [2. 工作流 Artifact（推荐）](#2-工作流-artifact推荐)
+  - [3. Job Summary](#3-job-summary)
+  - [4. 运行日志](#4-运行日志)
+  - [5. 评论结果](#5-评论结果)
+  - [6. Actions API / Webhook / 第三方](#6-actions-api--webhook--第三方)
+- [result.json 字段](#resultjson-字段)
+- [排错](#排错)
+
 ## 判定结果<a id="jump"></a>
 
 > 计分与赛制：`verdict` 只表示“第一个非 AC 用例的失败类型”，得分看 `score`、`tests[]`
