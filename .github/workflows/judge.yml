@@ -26,8 +26,8 @@ jobs:
       - name: Checkout problem data
         uses: actions/checkout@v4
         with:
-          repository: QWCIF/qwoi-problems
-          ref: main
+          repository: ${{ github.event.client_payload.problem_repo || 'QWCIF/qwoi-problems' }}
+          ref: ${{ github.event.client_payload.problem_ref || 'main' }}
           token: ${{ secrets.QWOI_PROBLEMS_TOKEN }}
           path: problems-source
           persist-credentials: false
