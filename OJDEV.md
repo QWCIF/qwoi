@@ -92,6 +92,8 @@
 | `source_content` | y | **base64 编码**的源码（注意：不是 `source`） |
 | `submission_id` |  | 用于并发分组，缺省用 `run_id` |
 | `issue_number` |  | 填了就在该 Issue 下评论评测结果 |
+| `problem_repo` |  | 题目库，默认 `QWCIF/qwoi-problems` |
+| `problem_ref` |  | 题目库的分支或标签，默认 `main` |
 
 ### 方式 1：GitHub CLI
 
@@ -344,7 +346,7 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
   "judge_mode": "oi",
   "subtasks": [],
   "subtask_mode": "per_test",
-  "problem_dir": "problems/TEST",
+  "problem_dir": "problems-source/TEST",
   "limits": {
     "tle_ms": 1000,
     "ml_mb": 512,

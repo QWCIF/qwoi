@@ -31,7 +31,7 @@ jobs:
           token: ${{ secrets.QWOI_PROBLEMS_TOKEN }}
           path: problems-source
           persist-credentials: false
-    
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -137,7 +137,7 @@ jobs:
             --source "$SOURCE_FILE" \
             --player "$PLAYER" \
             --out "out/result.json" \
-            --problems /tmp/judge_problems
+            --problems "$GITHUB_WORKSPACE/problems-source"
 
       - name: Upload result
         if: always()
