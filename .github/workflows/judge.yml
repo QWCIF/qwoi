@@ -1,5 +1,5 @@
 name: Judge
-run-name: "评测 ${{ github.event.client_payload.player }} - ${{ github.event.client_payload.task }} (#${{ github.run_number }})"
+run-name: "评测 ${{ github.event.client_payload.player }} - ${{ github.event.client_payload.task }} - sub ${{ github.event.client_payload.submission_id }} (#${{ github.run_number }})"
 
 on:
   repository_dispatch:
