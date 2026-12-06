@@ -92,7 +92,7 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 ```
 .
 ├── .github/workflows/judge.yml   # CI 工作流：准备源码 → 启用隔离 → 评测 → 上传/评论/摘要
-├── problems/
+├── problems/                     # 本地克隆的私有题目库（被 .gitignore 忽略，不随本仓库提交）
 │   ├── <TASK>/                   # 题目目录，目录名即 task 名（[A-Za-z0-9_-]）
 │   │   ├── meta.yml              # 题目配置（可选）
 │   │   └── tests/
@@ -101,6 +101,7 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 │   └── <lang>/<TASK>/            # 可选：某门语言单独一套数据（优先级更高）
 │       ├── meta.yml              # 同名键覆盖共用配置
 │       └── tests/
+├── problems-source/              # CI 里 checkout 的私有题目库（只在 Actions 工作区出现，本地不必建）
 ├── scripts/
 │   ├── run_tests.py              # 评测器 CLI
 │   └── lang_spec.py              # 语言配置：编译/运行命令 + 语言级默认限制
@@ -109,7 +110,13 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 
 > 查题顺序：先找 `problems/<lang>/<TASK>/`，没有再回退到 `problems/<TASK>/`。
 > 实际用的是哪一份会写进 `result.json` 的 `problem_dir` 字段。
-> 仓库自带的 `TEST` 放在共用目录 `problems/TEST/`，11 种语言共用同一套用例。
+> 题库自带的 `TEST` 放在共用目录 `TEST/`，11 种语言共用同一套用例。
+
+> [!IMPORTANT]
+> 题目数据不在本仓库，统一放在私有仓库 [`QWCIF/qwoi-problems`](https://github.com/QWCIF/qwoi-problems)。
+> CI 会把它 checkout 到 `problems-source/`，再用 `--problems "$GITHUB_WORKSPACE/problems-source"` 指给评测器；
+> 本地开发把它克隆到 `problems/` 即可（见[快速开始](#快速开始)）。
+> 私有库根目录里，`<TASK>/` 是所有语言共用的题目，`<lang>/<TASK>/` 是某门语言专用的题目。
 
 ---
 
@@ -136,9 +143,9 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 
 | `--lang` | 语言 | 扩展名 | 提交要求 | 编译 / 运行 | 内存限制方式 |
 | --- | --- | --- | --- | --- | --- |
-| `c` | C 17 | `.c` | 有 `main` | `gcc -O2 -std=c17` | `RLIMIT_AS` |
-| `cpp14` | C++14 | `.cpp` | — | `g++ -O2 -std=c++14` | `RLIMIT_AS` |
-| `cpp` | C++17 | `.cpp` | — | `g++ -O2 -std=c++17` | `RLIMIT_AS` |
+| `c` | C 17 | `.c` | 有 `main` | `gcc -O2 -std=c17 -DONLINE_JUDGE -fno-asm -fno-inline -Wall` | `RLIMIT_AS` |
+| `cpp14` | C++14 | `.cpp` | — | `g++ -O2 -std=c++14 -DONLINE_JUDGE -fno-asm -fno-inline -Wall` | `RLIMIT_AS` |
+| `cpp` | C++17 | `.cpp` | — | `g++ -O2 -std=c++17 -DONLINE_JUDGE -fno-asm -fno-inline -Wall` | `RLIMIT_AS` |
 | `py` | Python 3 | `.py` | — | `python3 -S -E -s -B` | `RLIMIT_AS` |
 | `java` | Java 17 | `.java` | **必须 `public class Main`** | `javac` / `java` | `-Xmx`（不用 `RLIMIT_AS`） |
 | `rust` | Rust 2021 | `.rs` | — | `rustc --edition 2021 -O` | `RLIMIT_AS` |
@@ -147,6 +154,10 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 | `cs` | C# (.NET) | `.cs` | `Main` 或顶级语句 | `dotnet build` | `DOTNET_GCHeapHardLimit` |
 | `php` | PHP | `.php` | — | `php -l` / `php` | `RLIMIT_AS` |
 | `rb` | Ruby | `.rb` | — | `ruby -c` / `ruby` | `RLIMIT_AS` |
+
+> C/C++ 的编译参数与 `lang_spec.py` 一致：带了 `-DONLINE_JUDGE`（可以在代码里用它区分本地/线上）、
+> `-fno-asm`、`-fno-inline`（**禁用函数内联**，靠 `inline` 压常数不生效）和 `-Wall`；
+> 有警告不算错，只有非零退出码才判 `CE`。
 
 > **为什么 Java / .NET / Go / Node 不套 `RLIMIT_AS`**：这几种运行时启动时就要预留
 > 数 GB 虚拟地址空间（JVM 的 code cache、V8 的指针压缩、CoreCLR 的 GC 段、Go 的 arena），
@@ -168,7 +179,11 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 # 1) 依赖：解析 meta.yml 需要 pyyaml（所有语言都一样；缺了会忽略 meta.yml）
 pip install pyyaml
 
-# 2) 准备一份源码
+# 2) 克隆私有题目库到 problems/（需要该仓库的访问权限）
+git clone https://github.com/QWCIF/qwoi-problems.git problems
+#    没有访问权限时，也可以把 --problems 指向任意一份本地题库副本
+
+# 3) 准备一份源码
 cat > /tmp/main.cpp <<'EOF'
 #include <iostream>
 int main() {
@@ -179,7 +194,7 @@ int main() {
 }
 EOF
 
-# 3) 评测
+# 4) 评测
 python scripts/run_tests.py \
   --lang cpp \
   --task TEST \
@@ -500,6 +515,8 @@ subtasks:
 ## 新增一道题
 
 下面以题目 `SUM`（读入 `n` 和 `n` 个整数，输出它们的和）为例，走一遍完整流程。
+题目数据在私有库 `QWCIF/qwoi-problems` 里编辑，改完提交到该仓库；本地把它克隆在
+`problems/`，下面的路径都相对这个目录。
 
 ### 1. 建目录
 
@@ -759,6 +776,11 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 | `source_content` | ✅ | **base64 编码**的源码（注意：不是 `source`） |
 | `submission_id` | ❌ | 用于并发分组，缺省用 `run_id` |
 | `issue_number` | ❌ | 填了就在该 Issue 下评论评测结果 |
+| `problem_repo` | ❌ | 题目库，默认 `QWCIF/qwoi-problems` |
+| `problem_ref` | ❌ | 题目库的分支或标签，默认 `main` |
+
+> 工作流用仓库 secret `QWOI_PROBLEMS_TOKEN` 读取私有题目库；该 token 需要目标题目库的
+> `Contents: Read` 权限。改了默认题库时记得同步这个 secret 的仓库访问范围。
 
 ### 方式 1：GitHub CLI
 
@@ -1154,7 +1176,8 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | 场景 | 结果 |
 | --- | --- |
 | 4 个用例、`points: 90` | 每个 22.5 分，`score` 累加，`total_score` 仍是 90 |
-| 第 2 个用例答案错 | `WA`，`score = 22.5`，`tests` 里只有前 2 条（遇到失败即停） |
+| 第 2 个用例答案错（默认 `oi`） | 4 个点全跑，`WA`，`score = 67.5`（22.5 × 3），`tests` 里有全部 4 条 |
+| 同上 + `judge_mode: acm` | 只跑前 2 个点即停，`score = 22.5`，`tests` 里只有 2 条 |
 | 用例文件 `1.in 2.in 3.in 10.in` | 执行顺序是 **字典序** `1, 10, 2, 3`（按文件名排序，不是按数值） |
 | `compile_tle: 1` + `#include <bits/stdc++.h>` | `CE`，`compile_msg: 编译超时` |
 | `#include <bits/stdc++.h>` 正常编译 | 约 1.5~2 s，默认 `compile_tle: 30` 很宽裕 |
