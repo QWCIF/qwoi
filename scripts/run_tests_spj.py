@@ -93,8 +93,10 @@ def run_checker(checker_path, input_data, output_data, answer_data,
             with open(path, "wb") as stream:
                 stream.write(contents)
 
-        command = [sys.executable, "-I", checker_path, *paths]
-        if not use_network and judge._check_unshare():
+        command = [sys.executable, checker_path, *paths]
+        if not use_network:
+            if not judge._check_unshare():
+                return "IE", "Special Judge could not enable network isolation"
             command = ["unshare", "-n", "-r", *command]
         env = judge._clean_env(workdir, lang=lang, ml_mb=memory_mb)
         preexec = None
