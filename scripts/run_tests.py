@@ -803,6 +803,7 @@ def judge(
     out_path: str,
     problems_dir: str = "problems",
     use_network: bool = False,
+    output_validator_factory=None,
 ):
     """执行完整评测流程"""
 
@@ -861,6 +862,16 @@ def judge(
         _write_result(result, out_path)
         return
     result["problem_dir"] = task_dir
+
+    output_validator = None
+    if output_validator_factory is not None:
+        try:
+            output_validator = output_validator_factory(
+                task_dir, lang, use_network)
+        except ValueError as e:
+            result["compile_msg"] = f"Special Judge configuration error: {e}"
+            _write_result(result, out_path)
+            return
 
     # 读取 meta（题目 > 语言 > 代码保底）
     meta = load_meta(task_dir, lang)
@@ -987,9 +998,11 @@ def judge(
             # 读取期望输出（不存在则视为空答案）
             # 用二进制读 + 宽松解码：非 UTF-8 的答案（如 GBK）不会让整个评测崩溃
             want = ""
+            answer_data = b""
             if os.path.exists(ans_path):
                 with open(ans_path, "rb") as f:
                     raw_ans = f.read()
+                answer_data = raw_ans
                 try:
                     want = raw_ans.decode("utf-8")
                 except UnicodeDecodeError:
@@ -1027,20 +1040,33 @@ def judge(
             test_score = 0.0
 
             if test_verdict == "OK":
-                # replace 而非 ignore：非法字节必须留下痕迹，否则会被吞成空串而误判 AC
                 raw_out = run_result["stdout"]
-                try:
-                    got = raw_out.decode("utf-8")
-                except UnicodeDecodeError:
-                    got = raw_out.decode("utf-8", "replace")
-                    result["warnings"].append(
-                        f"用例 {test_name} 的输出含非 UTF-8 字节，已按替换字符比较"
-                    )
-                if compare_output(got, want, compare_mode):
-                    test_verdict = "AC"
-                    test_score = per_test_score
+                checker_message = ""
+                if output_validator is not None:
+                    test_verdict, checker_message = output_validator(
+                        stdin_data, raw_out, answer_data)
+                    if test_verdict == "AC":
+                        test_score = per_test_score
+                    elif test_verdict == "IE":
+                        result["warnings"].append(
+                            f"用例 {test_name}: Special Judge error: "
+                            f"{checker_message or 'checker failed'}")
                 else:
-                    test_verdict = "WA"
+                    # replace rather than ignore: invalid bytes must not compare as empty.
+                    try:
+                        got = raw_out.decode("utf-8")
+                    except UnicodeDecodeError:
+                        got = raw_out.decode("utf-8", "replace")
+                        result["warnings"].append(
+                            f"用例 {test_name} 的输出含非 UTF-8 字节，已按替换字符比较"
+                        )
+                    if compare_output(got, want, compare_mode):
+                        test_verdict = "AC"
+                        test_score = per_test_score
+                    else:
+                        test_verdict = "WA"
+            else:
+                checker_message = ""
             # TLE / MLE / RE / IE 直接沿用
 
             test_verdicts[test_name] = test_verdict
@@ -1053,6 +1079,8 @@ def judge(
                 "mem_kb": run_result.get("mem_kb"),
                 "signal": run_result["signal"],
             }
+            if checker_message:
+                entry["checker_message"] = checker_message[:2000]
             if subtasks:
                 entry["subtask"] = subtask_of.get(test_name)
             result["tests"].append(entry)
@@ -1115,7 +1143,7 @@ def _write_result(result: dict, out_path: str):
 
 
 # ==================== CLI ====================
-def main():
+def main(output_validator_factory=None):
     parser = argparse.ArgumentParser(description="OJ 评测脚本")
     parser.add_argument("--lang", required=True, choices=list(SUPPORTED.keys()),
                         help="语言: " + " / ".join(SUPPORTED.keys()))
@@ -1138,6 +1166,7 @@ def main():
         out_path=args.out,
         problems_dir=args.problems,
         use_network=args.allow_network,
+        output_validator_factory=output_validator_factory,
     )
 
 

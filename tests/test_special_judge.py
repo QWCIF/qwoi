@@ -1,8 +1,15 @@
+import json
 import os
 import tempfile
 import unittest
 
-from scripts.run_tests_spj import load_checker_config, run_checker, CheckerConfigError
+from scripts import run_tests
+from scripts.run_tests_spj import (
+    CheckerConfigError,
+    _make_output_validator,
+    load_checker_config,
+    run_checker,
+)
 
 
 class SpecialJudgeTests(unittest.TestCase):
@@ -46,6 +53,44 @@ class SpecialJudgeTests(unittest.TestCase):
             with open(os.path.join(problem, "meta.yml"), "w", encoding="utf-8") as stream:
                 stream.write("points: 100\n")
             self.assertIsNone(load_checker_config(problem, "cpp"))
+
+    def test_judge_uses_checker_for_alternate_valid_output(self):
+        with tempfile.TemporaryDirectory() as root:
+            problem = os.path.join(root, "TASK")
+            tests = os.path.join(problem, "tests")
+            os.makedirs(tests)
+            with open(os.path.join(problem, "meta.yml"), "w", encoding="utf-8") as stream:
+                stream.write("checker: checker.py\n")
+            with open(os.path.join(problem, "checker.py"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "import pathlib, sys\n"
+                    "assert pathlib.Path(sys.argv[2]).read_text() == 'valid\\n'\n"
+                    "raise SystemExit(0)\n"
+                )
+            with open(os.path.join(tests, "1.in"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(tests, "1.ans"), "w", encoding="utf-8") as stream:
+                stream.write("different\n")
+            source = os.path.join(root, "main.py")
+            with open(source, "w", encoding="utf-8") as stream:
+                stream.write("print('valid')\n")
+
+            result_path = os.path.join(root, "result.json")
+            run_tests.judge(
+                lang="py",
+                task="TASK",
+                player="alice",
+                source_path=source,
+                out_path=result_path,
+                problems_dir=root,
+                use_network=True,
+                output_validator_factory=_make_output_validator,
+            )
+            with open(result_path, encoding="utf-8") as stream:
+                result = json.load(stream)
+
+            self.assertEqual(result["verdict"], "AC")
+            self.assertEqual(result["tests"][0]["verdict"], "AC")
 
 
 if __name__ == "__main__":

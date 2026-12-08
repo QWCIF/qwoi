@@ -104,6 +104,7 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 ├── problems-source/              # CI 里 checkout 的私有题目库（只在 Actions 工作区出现，本地不必建）
 ├── scripts/
 │   ├── run_tests.py              # 评测器 CLI
+│   ├── run_tests_spj.py          # 支持 Special Judge 的兼容入口
 │   └── lang_spec.py              # 语言配置：编译/运行命令 + 语言级默认限制
 └── out/result.json               # 本地运行时的默认结果路径（已被 .gitignore 忽略）
 ```
@@ -134,6 +135,9 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
    才会遇到第一个非 AC 即停。输入按 `io:` 喂给 stdin 或写成 `<io_name>.in`。
 6. **判定**：退出码 / 信号 / 实测耗时 / 内存报错特征 → `AC / WA / TLE / MLE / RE / CE / IE`。
 7. **输出**：写 `result.json` 并打印到 stdout。
+
+需要特殊判题的题目可在 `meta.yml` 配置 checker；详情见
+[Special Judge 使用说明](./SPECIAL_JUDGE.md)。未配置 checker 时仍使用原有答案比对。
 
 ---
 
