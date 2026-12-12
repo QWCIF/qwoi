@@ -354,7 +354,8 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
     "fsize_mb": 0,
     "nproc": 0,
     "compare": "line_by_line"
-  }
+  },
+  "checker": {}
 }
 ```
 
@@ -374,8 +375,10 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | `subtask_mode` | 子任务内计分方式：`per_test` / `bundle` |
 | `subtasks[]` | 子任务计分结果（`ioi` 时非空）：`id` / `points` / `score` / `verdict` / `passed` / `total` / `tests` |
 | `tests[].subtask` | 该测试点所属的子任务 id（仅 `ioi` 模式） |
-| `problem_dir` | 实际使用的题目目录（语言目录或共用目录） |
-| `limits` | **本次实际生效**的限制与比对模式，便于核对配置优先级 |
+| `problem_dir` | 实际使用的题目目录（语言目录、语言别名目录或共用目录） |
+| `limits` | **本次实际生效**的限制与比对模式，便于核对配置优先级；配置 SPJ 时多一个 `checker` 回显相对路径 |
+| `checker` | SPJ checker 元信息：`path` / `type` / `tle_ms`；没配置时为 `{}`（字段始终存在，可忽略） |
+| `tests[].checker_msg` | checker 的 stdout+stderr（合并、最多 500 字符）；仅 checker 模式下的非 AC 测试点带此字段 |
 
 计分规则：
 

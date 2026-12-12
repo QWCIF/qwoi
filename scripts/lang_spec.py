@@ -4,7 +4,8 @@
 
 配置优先级（高 → 低）：
   1. 题目配置  problems/<lang>/<TASK>/meta.yml
-               （该语言目录不存在时回退到共用目录 problems/<TASK>/meta.yml）
+               （找不到时按 LANG_DIR_ALIASES 找语言别名目录，
+                最后回退到共用目录 problems/<TASK>/meta.yml）
   2. 语言配置  本文件 SUPPORTED[lang]["limits"]
   3. 代码保底  本文件末尾的 DEFAULT_* 常量
 
@@ -275,6 +276,31 @@ SUPPORTED = {
     },
 }
 
+# ==================== SPJ / 自定义 checker ====================
+# 按扩展名识别 checker 类型（扩展名一律转小写后查表）：
+#   cpp / c  先编译成可执行文件，再按 <input> <选手输出> <答案> 调用
+#   py       不编译，直接用当前 Python 解释器运行
+# compiler 为 None 表示解释执行。编译命令由 run_tests.py 组装：
+#   <compiler> -O2 <std> -pipe -I <题目目录绝对路径> -o <workdir>/checker <checker 绝对路径>
+CHECKER_TYPES = {
+    ".cpp": {"type": "cpp", "compiler": "g++", "std": "-std=c++17"},
+    ".cc": {"type": "cpp", "compiler": "g++", "std": "-std=c++17"},
+    ".cxx": {"type": "cpp", "compiler": "g++", "std": "-std=c++17"},
+    ".c": {"type": "c", "compiler": "gcc", "std": "-std=c17"},
+    ".py": {"type": "py", "compiler": None},
+}
+
+# 语言目录别名：题目数据通常按「主力语言」建目录，同一份数据可能同时适用多个语言。
+# judge() 查题顺序：problems/<lang>/<task> → problems/<alias>/<task> → problems/<task>。
+LANG_DIR_ALIASES = {
+    "cpp14": ("cpp",),
+    "cpp": ("cpp14",),
+    # cpp17 / python3 暂未进 SUPPORTED，先把映射留好，将来加语言时直接生效
+    "cpp17": ("cpp", "cpp14"),
+    "py": ("python3",),
+    "python3": ("py",),
+}
+
 # ==================== 第 3 层：代码保底 ====================
 DEFAULT_TLE_MS = 1000       # 1 秒
 DEFAULT_ML_MB = 256         # 256 MB
@@ -283,6 +309,9 @@ DEFAULT_COMPARE = "normalize"
 DEFAULT_COMPILE_TLE = 30    # 编译超时秒数
 DEFAULT_FSIZE_MB = 0        # 0 = 不限制单文件写入
 DEFAULT_NPROC = 0           # 0 = 不限制进程/线程数
+
+# SPJ / 自定义 checker 单次运行超时（毫秒），可用 meta.yml 的 checker_tle_ms 覆盖
+DEFAULT_CHECKER_TLE_MS = 10000
 
 # I/O 模式：stdio = 标准输入输出；file = OI 式文件读写（<题目名>.in / <题目名>.out）
 DEFAULT_IO = "stdio"

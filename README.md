@@ -41,6 +41,7 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
   - [语言配置（`scripts/lang_spec.py`）](#语言配置scriptslang_specpy)
   - [新增一门语言](#新增一门语言)
 - [子任务（subtasks）](#子任务subtasks)
+- [SPJ / 自定义 checker](#spj--自定义-checker)
 - [新增一道题](#新增一道题)
   - [1. 建目录](#1-建目录)
   - [2. 放用例](#2-放用例)
@@ -95,6 +96,7 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 ├── problems/                     # 本地克隆的私有题目库（被 .gitignore 忽略，不随本仓库提交）
 │   ├── <TASK>/                   # 题目目录，目录名即 task 名（[A-Za-z0-9_-]）
 │   │   ├── meta.yml              # 题目配置（可选）
+│   │   ├── checker.cpp           # 可选：SPJ 自定义 checker（见「SPJ / 自定义 checker」）
 │   │   └── tests/
 │   │       ├── 1.in              # 输入
 │   │       └── 1.ans             # 期望输出（缺失 = 空答案）
@@ -108,7 +110,8 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 └── out/result.json               # 本地运行时的默认结果路径（已被 .gitignore 忽略）
 ```
 
-> 查题顺序：先找 `problems/<lang>/<TASK>/`，没有再回退到 `problems/<TASK>/`。
+> 查题顺序：先找 `problems/<lang>/<TASK>/`，没有再按语言别名目录找（`cpp14` ↔ `cpp`、
+> `py` ↔ `python3`），最后回退到 `problems/<TASK>/`；报错信息里会列出实际尝试过的路径。
 > 实际用的是哪一份会写进 `result.json` 的 `problem_dir` 字段。
 > 题库自带的 `TEST` 放在共用目录 `TEST/`，11 种语言共用同一套用例。
 
@@ -130,10 +133,15 @@ I/O 模式：**标准输入输出**（stdin/stdout）与 **OI 式文件读写**�
 4. **编译**：按 `lang_spec.SUPPORTED[lang]["compile_cmd"]` 执行（C/C++ 用 gcc/g++，
    Java 用 javac，C# 用 dotnet build，Rust 用 rustc，Go 用 go build，
    Python/PHP/Ruby/Node 只做语法检查）。
-5. **逐用例运行**：把 `tests/*.in` 按文件名字典序跑满（默认）；只有 `judge_mode: acm`
+5. **编译 checker（可选）**：`meta.yml` 配置了 `checker:` / `spj:` 时，在选手代码编译
+   成功之后编译一次 checker（`.cpp/.cc/.cxx/.c` 用 g++/gcc；`.py` 先做语法检查，
+   语法错误直接判 `IE`），
+   见 [SPJ / 自定义 checker](#spj--自定义-checker)。
+6. **逐用例运行**：把 `tests/*.in` 按文件名字典序跑满（默认）；只有 `judge_mode: acm`
    才会遇到第一个非 AC 即停。输入按 `io:` 喂给 stdin 或写成 `<io_name>.in`。
-6. **判定**：退出码 / 信号 / 实测耗时 / 内存报错特征 → `AC / WA / TLE / MLE / RE / CE / IE`。
-7. **输出**：写 `result.json` 并打印到 stdout。
+7. **判定**：退出码 / 信号 / 实测耗时 / 内存报错特征 → `AC / WA / TLE / MLE / RE / CE / IE`；
+   配置了 checker 时由 checker 的退出码决定 `AC / WA / IE` 与部分分。
+8. **输出**：写 `result.json` 并打印到 stdout。
 
 ---
 
@@ -266,7 +274,7 @@ python scripts/run_tests.py --help
 
 | 层级 | 位置 | 说明 |
 | --- | --- | --- |
-| 1（最高） | `problems/<lang>/<TASK>/meta.yml`（回退 `problems/<TASK>/meta.yml`） | 题目配置。语言专属写法 > 全局写法 |
+| 1（最高） | `problems/<lang>/<TASK>/meta.yml`（回退语言别名目录，最后 `problems/<TASK>/meta.yml`） | 题目配置。语言专属写法 > 全局写法 |
 | 2 | `scripts/lang_spec.py` → `SUPPORTED[lang]["limits"]` | 语言级默认值 |
 | 3（最低） | `scripts/lang_spec.py` 末尾 `DEFAULT_*` | 代码保底，缺失 `meta.yml` 或未安装 pyyaml 时生效 |
 
@@ -288,6 +296,9 @@ python scripts/run_tests.py --help
 | `fsize_mb` | int | 单文件写入上限（MB），**0 = 不限制** | `DEFAULT_FSIZE_MB = 0` |
 | `nproc` | int | 进程/线程数上限，**0 = 不限制** | `DEFAULT_NPROC = 0` |
 | `compare` | str | 比对模式：`full` / `normalize` / `line_by_line` / `token` | `DEFAULT_COMPARE = "normalize"` |
+| `checker` / `spj` | str | SPJ 自定义 checker 源文件，相对题目目录；配置后忽略 `compare`（见 [SPJ / 自定义 checker](#spj--自定义-checker)） | — |
+| `checker_tle_ms` / `spj_tle_ms` | int | checker 单次运行超时（毫秒） | `DEFAULT_CHECKER_TLE_MS = 10000` |
+| `checker_compile_tle` | int | checker 编译超时（秒），缺省沿用 `compile_tle` | 同 `compile_tle` |
 | `io` | str | I/O 模式：`stdio`（标准输入输出）/ `file`（OI 式文件读写） | `DEFAULT_IO = "stdio"` |
 | `io_name` | str | 文件模式的题目文件名（不含扩展名），缺省 = `task` 名小写 | — |
 | `judge_mode` | str | `oi`（默认）/ `ioi`（子任务计分）/ `acm`（遇第一个非 AC 即停） | `DEFAULT_JUDGE_MODE = "oi"` |
@@ -299,6 +310,8 @@ python scripts/run_tests.py --help
 > 数值项都不接受负数语义上的特殊含义，`0` 只对 `fsize_mb` / `nproc` 表示“不设限”；
 > `tle_ms` / `ml_mb` / `compile_tle` 为 0 时等价于去掉该限制（`ml_mb <= 0` 时不设置
 > `RLIMIT_AS`）。
+
+> `checker` / `spj` 与 `compare` 互斥：配置 checker 后仍会回显 `compare`，但不再参与判定。
 
 ### 示例 1：按语言分别限制（推荐）
 
@@ -512,6 +525,194 @@ subtasks:
 
 ---
 
+## SPJ / 自定义 checker
+
+有些题的答案不唯一（最短路有多条、构造题任意合法解），逐字节比对会误判。配置
+`checker:`（别名 `spj:`）后，评测器在选手程序正常结束（`OK`）之后调用题库作者提供的
+checker，由它决定 AC / WA / 部分分。
+
+> 配置了 checker 就**忽略 `compare`**：`result.json` 里 `limits.compare` 仍照常回显，
+> 但不再参与判定。没配置 checker 时行为与以前完全一致。
+
+### 配置写法
+
+```yaml
+# problems/<TASK>/meta.yml
+points: 100
+checker: checker.cpp        # 相对题目目录；也支持别名 spj: checker.cpp
+checker_tle_ms: 5000        # 可选，checker 单次运行超时（毫秒），默认 10000
+checker_compile_tle: 30     # 可选，checker 编译超时（秒），默认沿用 compile_tle
+```
+
+| 键 | 类型 | 含义 |
+| --- | --- | --- |
+| `checker` / `spj` | str | checker 源文件，**相对题目目录**（如 `checker.cpp`、`judge/checker.py`） |
+| `checker_tle_ms` / `spj_tle_ms` | int | checker 单次运行超时，默认 `10000` |
+| `checker_compile_tle` | int | checker 编译超时，缺省沿用 `compile_tle`（默认 30 秒） |
+
+支持的类型（按扩展名；其它扩展名直接 `IE: 不支持的 checker 类型: .xxx`）：
+
+| 扩展名 | 处理 |
+| --- | --- |
+| `.cpp` / `.cc` / `.cxx` | `g++ -O2 -std=c++17 -pipe -I <题目目录> -o <workdir>/checker <checker>` |
+| `.c` | `gcc -O2 -std=c17 -pipe -I <题目目录> -o <workdir>/checker <checker>` |
+| `.py` | 先做语法检查（语法错误 → `IE`），再用评测器当前的 Python 解释器运行 |
+
+checker 路径必须**相对题目目录**、且 `os.path.realpath` 解析后仍在题目目录内：
+绝对路径、包含 `..`、符号链接逃逸一律 `IE`（`compile_msg` 写明原因）；文件不存在同样 `IE`。
+
+### 调用协议（与 testlib 一致）
+
+```text
+<checker>  <输入文件>  <选手输出文件>  <答案文件>
+```
+
+- 三个参数都是绝对路径，依次是 `tests/<name>.in`、本次 stdout 的**原始字节**副本
+  （`<workdir>/checker-out-<name>.txt`）、`tests/<name>.ans`（缺失时传一个空文件）。
+- cwd 是本次评测的临时工作目录；环境与选手程序相同（`_clean_env`），但**不套 `unshare`**
+  —— checker 是题库作者提供的可信代码，testlib 也不需要网络。
+- 只在选手程序正常结束（`OK`）时运行；`TLE` / `MLE` / `RE` 不运行 checker。
+- checker 的 stdout+stderr 合并、strip、截断到 500 字符后写进该测试点的 `checker_msg`。
+
+### 退出码语义
+
+| 退出码 | 判定 | 说明 |
+| --- | --- | --- |
+| `0` | `AC` | 得分 = 该测试点满分 |
+| `1` | `WA` | 答案错误 |
+| `2` | `WA` | 格式错误；qwoi 没有 `PE`，仍记 `WA`，checker 消息保留在 `checker_msg` |
+| `7` | `WA` + 部分分 | 从输出里解析 `points <数字>`（也接受第一行第一个浮点数），clamp 到 `[0, 单点满分]`；等于满分则记 `AC` |
+| 其它非零 / 被信号杀 / 超时 | `IE` | checker 自身故障；该点判 `IE` 后**立即停止**，不再跑后续测试点 |
+
+部分分只影响 `oi` 模式的 `score`。`subtasks` 模式下子任务按 AC 测试点计数，部分分无法
+折算，按 0 分处理并在 `warnings` 里提示一次「SPJ 部分分在子任务模式下不生效」。
+
+### 示例 1：不依赖 testlib 的 C++ checker
+
+```cpp
+// problems/<TASK>/checker.cpp
+#include <bits/stdc++.h>
+using namespace std;
+
+static vector<string> tokens(const char* path) {
+    ifstream f(path);
+    vector<string> v;
+    string s;
+    while (f >> s) v.push_back(s);
+    return v;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 4) {                     // 参数不足 = checker 自己配置错了
+        cerr << "usage: checker <input> <output> <answer>\n";
+        return 3;                       // 非 0/1/2/7 → IE
+    }
+    if (tokens(argv[2]) == tokens(argv[3])) return 0;
+    cerr << "wrong answer: tokens differ\n";
+    return 1;
+}
+```
+
+```yaml
+# problems/<TASK>/meta.yml
+points: 100
+checker: checker.cpp
+```
+
+### 示例 2：Python checker
+
+Python checker 不需要编译，把 `checker.py` 放在题目目录即可：
+
+```python
+# problems/<TASK>/checker.py
+import sys
+
+def tokens(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read().split()
+
+if tokens(sys.argv[2]) == tokens(sys.argv[3]):
+    sys.exit(0)          # AC
+print("wrong answer: tokens differ", file=sys.stderr)
+sys.exit(1)              # WA
+```
+
+```yaml
+points: 100
+checker: checker.py
+checker_tle_ms: 3000
+```
+
+### testlib 兼容说明
+
+标准 testlib checker 的 `#include "testlib.h"` 可以直接用：把 `testlib.h` 放在**题目目录**，
+评测器编译 checker 时会带上 `-I <题目目录>`。**不要**把 `testlib.h` 复制进本仓库（许可证原因）。
+
+```cpp
+// problems/<TASK>/checker.cpp
+#include "testlib.h"
+int main(int argc, char* argv[]) {
+    registerTestlibCmd(argc, argv);
+    long long got = ouf.readLong();
+    long long want = ans.readLong();
+    if (got != want) quitf(_wa, "expected %lld, found %lld", want, got);
+    quitf(_ok, "ok");
+}
+```
+
+testlib 的退出码（`_ok`=0、`_wa`=1、`_pe`=2、`_fail`=3、`_points`=7）与上面的语义一致；
+`_points` 的部分分同样只支持 `oi` 模式。testlib 的 `quitf` 消息会进 `checker_msg`。
+
+### 结果字段
+
+```json
+{
+  "verdict": "WA",
+  "score": 30.0,
+  "checker": { "path": "checker.cpp", "type": "cpp", "tle_ms": 10000 },
+  "limits": {
+    "tle_ms": 1000,
+    "ml_mb": 256,
+    "compile_tle": 30,
+    "fsize_mb": 0,
+    "nproc": 0,
+    "compare": "normalize",
+    "checker": "checker.cpp"
+  },
+  "tests": [
+    {
+      "name": "1",
+      "verdict": "WA",
+      "score": 30.0,
+      "time_ms": 3,
+      "mem_kb": 3120,
+      "signal": 0,
+      "checker_msg": "points 30"
+    }
+  ]
+}
+```
+
+- 顶层 `checker`：没配置时是 `{}`；配置后含 `path` / `type` / `tle_ms`。
+- `limits.checker`：仅在配置了 checker 时出现，回显相对路径。
+- `tests[].checker_msg`：仅 checker 模式下的**非 AC** 测试点带此字段。
+- checker 编译失败时顶层 `verdict` 为 `IE`、`compile_msg` 以 `checker 编译失败:` 开头，
+  `tests` 为空（**不是 `CE`**：`CE` 是选手代码的错）。
+
+### 排错
+
+| 症状 | 排查 |
+| --- | --- |
+| `IE: checker 文件不存在` | `checker` 相对题目目录写，确认题库里真的有这个文件 |
+| `IE: checker 路径...` | 不能用绝对路径、`..`，也不能用指向题目目录外的符号链接 |
+| `IE: 不支持的 checker 类型: .xxx` | 只支持 `.cpp` / `.cc` / `.cxx` / `.c` / `.py` |
+| `checker 编译失败` | 看 `compile_msg`；testlib checker 记得把 `testlib.h` 放题目目录 |
+| `IE: checker 执行超时` | 调大 `checker_tle_ms`；checker 自身死循环也会这样 |
+| checker 判 `WA` 但看起来对 | 参数顺序是 `<input> <output> <answer>`；选手输出按原始字节落盘 |
+| checker 退出码 7 但 `score` 是 0 | `subtasks` 模式不支持部分分，看 `warnings` |
+
+---
+
 ## 新增一道题
 
 下面以题目 `SUM`（读入 `n` 和 `n` 个整数，输出它们的和）为例，走一遍完整流程。
@@ -520,7 +721,8 @@ subtasks:
 
 ### 1. 建目录
 
-`<TASK>` 只能用 `[A-Za-z0-9_-]`。数据有两种放法，评测器**先找语言目录、再回退到共用目录**：
+`<TASK>` 只能用 `[A-Za-z0-9_-]`。数据有两种放法，评测器**先找语言目录、再找语言别名目录
+（`cpp14` ↔ `cpp`、`py` ↔ `python3`）、最后回退到共用目录**：
 
 ```bash
 # 推荐：所有语言共用一套数据
@@ -647,6 +849,7 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 - [ ] `meta.yml` 里的语言键与 `SUPPORTED` 一致（`cpp` / `cpp14` / `c` / `java`…，不是 `c++`）
 - [ ] 用了 `io: file` 的话，程序的读写文件名与 `io_name` 一致
 - [ ] 要按子任务给部分分就写 `subtasks`，且各子任务 `points` 之和与 `points` 一致
+- [ ] 用了 SPJ 的话，`checker` 路径在题目目录内、扩展名受支持，并用对/错两份输出各验一次
 - [ ] 只在本地调试、想省时间时才写 `judge_mode: acm`
 - [ ] 本地用错误答案跑出过 `WA`，确认判题真的在检查输出
 - [ ] 本地 `limits` 回显与预期一致；CI 上再跑一次确认（本地没有 `unshare` 时是降级模式）
@@ -664,12 +867,12 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 | 判定 | 含义 | 触发条件 |
 | --- | --- | --- |
 | `AC` | 通过 | 所有用例输出匹配 |
-| `WA` | 答案错误 | 程序正常退出，但输出与 `.ans` 不匹配 |
+| `WA` | 答案错误 | 程序正常退出但输出与 `.ans` 不匹配；或配置了 checker 且 checker 返回 1/2/7（非满分） |
 | `TLE` | 超时 | CPU 时间超限（`SIGXCPU`/`SIGALRM`）**或** wall clock 超限 |
 | `MLE` | 内存超限 | `SIGKILL`，或 stderr 命中内存报错特征（`bad_alloc` / `MemoryError` / …） |
 | `RE` | 运行错误 | 非零退出码 / 其他信号（段错误、`SIGABRT` 等） |
 | `CE` | 编译错误 | 编译失败或语法错误，`compile_msg` 带编译器输出 |
-| `IE` | 内部错误 | 语言不支持、参数非法、题目/用例目录缺失等 |
+| `IE` | 内部错误 | 语言不支持、参数非法、题目/用例目录缺失、checker 编译/运行故障等 |
 
 ### 与洛谷状态对照
 
@@ -719,6 +922,9 @@ gh run list --repo <owner>/qwoi --workflow judge.yml --limit 1
 
 匹配是忽略 `\r\n` 与 `\n` 差异的（按行切分后再比较）。编码统一按 UTF-8 处理：
 答案或输出含非法字节时按替换字符比较并写入 `warnings`，既不会崩评测，也不会把乱码当成空输出。
+
+> 配置了 `checker:` / `spj:` 时本节整体不生效，判定改由 checker 的退出码决定，
+> `compare` 只在 `limits` 里回显。
 
 ---
 
@@ -1041,7 +1247,8 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
     "fsize_mb": 0,
     "nproc": 0,
     "compare": "line_by_line"
-  }
+  },
+  "checker": {}
 }
 ```
 
@@ -1061,8 +1268,10 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | `subtask_mode` | 子任务内计分方式：`per_test` / `bundle` |
 | `subtasks[]` | 子任务计分结果（`ioi` 时非空）：`id` / `points` / `score` / `verdict` / `passed` / `total` / `tests` |
 | `tests[].subtask` | 该测试点所属的子任务 id（仅 `ioi` 模式） |
-| `problem_dir` | 实际使用的题目目录（语言目录或共用目录） |
-| `limits` | **本次实际生效**的限制与比对模式，便于核对配置优先级 |
+| `problem_dir` | 实际使用的题目目录（语言目录、语言别名目录或共用目录） |
+| `limits` | **本次实际生效**的限制与比对模式，便于核对配置优先级；配置 SPJ 时多一个 `checker` 回显相对路径 |
+| `checker` | SPJ checker 元信息：`path` / `type` / `tle_ms`；没有配置时为 `{}`（始终存在，老消费者可忽略） |
+| `tests[].checker_msg` | checker 的 stdout+stderr（合并、strip、最多 500 字符）；仅 checker 模式下的非 AC 测试点带此字段 |
 
 计分规则：
 
@@ -1102,6 +1311,10 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | 缺工具链 → `IE` 而不是 `CE` | 编译命令找不到可执行文件属于评测环境问题，`compile_msg` 会写明“编译器/解释器不存在” |
 | C# 首次编译较慢 | `dotnet build` 单文件工程约 5~10 s（冷启动），`compile_tle` 默认 180 s |
 | 答案分与总分的小差异 | `tests[].score` 按两位小数展示，总分用未舍入分值累加后再舍入 |
+| SPJ 部分分（checker 退出码 7） | `oi` 模式计入 `score`（`verdict` 仍是 `WA`）；`subtasks` 模式按 0 分并只警告一次 |
+| checker 故障（其它退出码 / 信号 / 超时） | 该点判 `IE` 并立即停止后续测试点，`warnings` 记录原因 |
+| checker 编译失败 | 顶层 `IE`（不是 `CE`），`compile_msg` 以 `checker 编译失败:` 开头，`tests` 为空 |
+| 配置了 SPJ 又写了 `compare` | `compare` 仍回显但被忽略，判定完全看 checker 退出码 |
 
 ---
 
@@ -1236,7 +1449,7 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 
 | 症状 | 排查 |
 | --- | --- |
-| `IE: 题目目录不存在` | 先看 `problems/<lang>/<TASK>/`，再回退 `problems/<TASK>/`；大小写敏感，报错信息里有完整路径 |
+| `IE: 题目目录不存在` | 查题顺序：`problems/<lang>/<TASK>/` → 语言别名目录（`cpp14` ↔ `cpp`、`py` ↔ `python3`）→ `problems/<TASK>/`；大小写敏感，报错信息列出所有尝试过的路径 |
 | `IE: 测试用例目录不存在` | 需要 `tests/` 子目录，不是 `data/` |
 | 不清楚用的是哪份数据 | 看 `result.json` 的 `problem_dir` 字段 |
 | `IE: 没有找到测试用例` | `tests/` 里没有 `*.in` |
@@ -1246,6 +1459,9 @@ gh api repos/<owner>/<repo>/actions/workflows/judge.yml/runs
 | C# 报 `NETSDK1045`（SDK 不支持目标框架） | 工作流 `setup-dotnet` 的版本与代码里探测的 TFM 不一致，改 `dotnet-version` |
 | 文件模式一直 `WA` | 确认程序写的是 `io_name` 指定的文件名、且写在当前工作目录（相对路径）；看 `warnings` 是否有“未生成输出文件” |
 | 结果里 `limits` 和预期不符 | 按 [优先级](#优先级) 检查：`limits.<lang>` → 全局键 → 语言默认 |
+| `checker 编译失败`（`IE`） | 确认 checker 在题目目录内、路径不带 `..`、扩展名受支持；testlib checker 要把 `testlib.h` 放题目目录；细节看 `compile_msg` |
+| checker 相关 `IE` / 超时 | 看 `tests[].checker_msg`；checker 死循环或太慢就调大 `checker_tle_ms` |
+| checker 判 `WA` 但答案看着对 | 参数顺序是 `<input> <output> <answer>`，选手输出按原始字节落盘；用同一份数据本地手跑 checker |
 | `network_disabled: false` | `unshare` 不可用，看 `warnings`；CI 需确认 `Enable network isolation` 步骤通过 |
 | push 被拒 `without workflow scope` | token 需要 **Workflows: Read and write** 权限 |
 | 触发后没有运行 | 检查 `event_type` 是否 `judge`、token 是否有 Contents 写权限 |

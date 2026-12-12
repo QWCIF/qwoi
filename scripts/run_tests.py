@@ -4,12 +4,14 @@ OJ 评测脚本
 支持 C / C++14 / C++17 / Python 3 / Java / Rust / Go / JavaScript / C# / PHP / Ruby，
 含资源限制、断网、信号判定、两种 I/O 模式（标准输入输出 / OI 式文件读写），
 三种赛制（oi 跑满按点计分 / ioi 跑满按 subtasks 子任务计分 / acm 遇错即停）。
+支持 SPJ（自定义 checker）：在 meta.yml 里用 `checker:` 指定，见 README「SPJ / 自定义 checker」。
 
 断网方案：使用 unshare -n -r 创建独立网络命名空间。
 如果 unshare 不可用，会降级为无断网模式并在结果中记录警告。
 
 配置优先级（高 → 低）：
-  1. 题目配置：problems/<lang>/<TASK>/meta.yml（或共用目录 problems/<TASK>/meta.yml）
+  1. 题目配置：problems/<lang>/<TASK>/meta.yml
+              （语言目录 → 别名目录 problems/<alias>/<TASK> → 共用 problems/<TASK>）
         limits.<lang>.<key>  →  <key>.<lang>  →  <key>
   2. 语言配置：scripts/lang_spec.py 中 SUPPORTED[lang]["limits"]
   3. 代码保底：lang_spec.py 末尾的 DEFAULT_* 常量
@@ -35,12 +37,15 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from lang_spec import (  # noqa: E402
+    CHECKER_TYPES,
+    LANG_DIR_ALIASES,
     SUPPORTED,
     DEFAULT_TLE_MS,
     DEFAULT_ML_MB,
     DEFAULT_POINTS,
     DEFAULT_COMPARE,
     DEFAULT_COMPILE_TLE,
+    DEFAULT_CHECKER_TLE_MS,
     DEFAULT_FSIZE_MB,
     DEFAULT_NPROC,
     DEFAULT_IO,
@@ -311,6 +316,15 @@ def _resolve(cfg: dict, lang: str, key: str, fallback):
     return _language_default(lang, key, fallback)
 
 
+def _resolve_alias(cfg: dict, lang: str, keys, fallback):
+    """按 keys 顺序取第一个有定义的配置项（用于 checker / spj 这类同义键）。"""
+    for key in keys:
+        val = _resolve(cfg, lang, key, None)
+        if val is not None:
+            return val
+    return fallback
+
+
 def load_meta(problem_dir: str, lang: str) -> dict:
     """读取 meta.yml，按优先级返回生效的限制与评分配置。"""
     meta = {
@@ -327,6 +341,10 @@ def load_meta(problem_dir: str, lang: str) -> dict:
         "stop_on_first": DEFAULT_STOP_ON_FIRST,
         "subtask_mode": DEFAULT_SUBTASK_MODE,
         "subtasks_raw": None,
+        # SPJ / 自定义 checker
+        "checker": None,
+        "checker_tle_ms": DEFAULT_CHECKER_TLE_MS,
+        "checker_compile_tle": None,
     }
 
     cfg = {}
@@ -346,6 +364,27 @@ def load_meta(problem_dir: str, lang: str) -> dict:
     for key in _INT_KEYS:
         try:
             meta[key] = int(_resolve(cfg, lang, key, meta[key]))
+        except (TypeError, ValueError):
+            pass
+
+    # SPJ / 自定义 checker：checker（别名 spj）+ 运行超时（别名 spj_tle_ms）
+    # 编译超时是可选项，缺省由 judge() 回落到 compile_tle
+    checker_val = _resolve_alias(cfg, lang, ("checker", "spj"), None)
+    if isinstance(checker_val, str) and checker_val.strip():
+        meta["checker"] = checker_val.strip()
+
+    checker_tle = _resolve_alias(
+        cfg, lang, ("checker_tle_ms", "spj_tle_ms"), None)
+    if checker_tle is not None:
+        try:
+            meta["checker_tle_ms"] = int(checker_tle)
+        except (TypeError, ValueError):
+            pass
+
+    checker_compile_tle = _resolve(cfg, lang, "checker_compile_tle", None)
+    if checker_compile_tle is not None:
+        try:
+            meta["checker_compile_tle"] = int(checker_compile_tle)
         except (TypeError, ValueError):
             pass
 
@@ -583,6 +622,277 @@ def compile_src(lang: str, src: str, workdir: str, binary: str,
         return {"ok": False, "msg": str(e)[:2000]}
 
 
+# ==================== SPJ / 自定义 checker ====================
+# checker 输出的消息最多保留这么多字符，避免一个话痨 checker 把结果 JSON 撑爆
+_CHECKER_MSG_LIMIT = 500
+# testlib 风格的部分分输出：一行 "points 12.5"
+_POINTS_RE = re.compile(r"(?im)^\s*points\s+([0-9]+(?:\.[0-9]+)?)")
+# 兜底：第一行里的第一个浮点数
+_FIRST_NUM_RE = re.compile(r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+
+
+def _checker_kind(rel_path: str):
+    """按扩展名返回 (CHECKER_TYPES 中的配置, 小写扩展名)。
+
+    不支持的类型返回 (None, ext)，由调用方报 IE。
+    """
+    ext = os.path.splitext(rel_path or "")[1].lower()
+    return CHECKER_TYPES.get(ext), ext
+
+
+def resolve_checker_path(problem_dir: str, rel_path: str) -> dict:
+    """校验 checker 路径的安全性并解析为绝对路径。
+
+    checker 来自题库作者，但题库仓库可能被误改或被注入，因此仍然限制在题目目录内：
+      - 必须是相对路径，不允许盘符 / 绝对路径；
+      - 不允许出现 '..' 路径段（即使 realpath 后仍在目录内也直接拒绝）；
+      - realpath 解析后必须仍位于题目目录内（防符号链接逃逸）；
+      - 必须是已存在的普通文件。
+
+    返回 {ok, path, msg}。
+    """
+    rel = (rel_path or "").strip()
+    if not rel:
+        return {"ok": False, "path": "", "msg": "checker 路径为空"}
+    if os.path.isabs(rel) or os.path.splitdrive(rel)[0]:
+        return {"ok": False, "path": "",
+                "msg": f"checker 路径必须是相对于题目目录的相对路径: {rel}"}
+
+    parts = [p for p in re.split(r"[\\/]+", rel) if p not in ("", ".")]
+    if ".." in parts:
+        return {"ok": False, "path": "",
+                "msg": f"checker 路径不允许包含 '..'（可能越出题目目录）: {rel}"}
+
+    base = os.path.realpath(problem_dir)
+    target = os.path.realpath(os.path.join(problem_dir, rel))
+    try:
+        inside = os.path.commonpath([base, target]) == base
+    except ValueError:
+        inside = False
+    if not inside:
+        return {"ok": False, "path": "",
+                "msg": f"checker 路径越出题目目录: {rel}"}
+    if not os.path.exists(target):
+        return {"ok": False, "path": target,
+                "msg": f"checker 文件不存在: {rel}"}
+    if not os.path.isfile(target):
+        return {"ok": False, "path": target,
+                "msg": f"checker 不是普通文件: {rel}"}
+    return {"ok": True, "path": target, "msg": ""}
+
+
+def inspect_checker(problem_dir: str, rel_path: str) -> dict:
+    """校验 checker 的路径与类型，返回 {ok, msg, type, path, kind}。
+
+    只做检查，不编译；编译放在选手代码编译成功之后（见 compile_checker）。
+    """
+    kind, ext = _checker_kind(rel_path)
+    ctype = (kind or {}).get("type") or (ext.lstrip(".") if ext else "")
+    resolved = resolve_checker_path(problem_dir, rel_path)
+    if not resolved["ok"]:
+        return {"ok": False, "msg": resolved["msg"], "type": ctype,
+                "path": "", "kind": None}
+    if kind is None:
+        return {"ok": False,
+                "msg": f"不支持的 checker 类型: {ext or '(无扩展名)'}",
+                "type": ctype, "path": resolved["path"], "kind": None}
+    return {"ok": True, "msg": "", "type": ctype,
+            "path": resolved["path"], "kind": kind}
+
+
+def compile_checker(checker: dict, problem_dir: str, workdir: str,
+                    compile_tle: int) -> dict:
+    """编译（或准备）checker，返回 {ok, msg, cmd}。
+
+    cmd 是后续运行 checker 的命令前缀，三个文件参数由调用方追加。
+    编译失败一律算评测侧故障（IE），不是选手的 CE。
+    """
+    kind = checker["kind"]
+    binary = os.path.join(workdir, "checker")
+
+    # .py：不编译，直接用当前解释器运行；先做语法检查，
+    # 避免 checker 的语法错误在运行时被当成选手 WA
+    if kind.get("compiler") is None:
+        if kind.get("type") == "py":
+            try:
+                with open(checker["path"], "r", encoding="utf-8") as handle:
+                    source = handle.read()
+                compile(source, checker["path"], "exec")
+            except SyntaxError as exc:
+                return {"ok": False,
+                        "msg": f"checker 语法错误: {exc}"[:2000],
+                        "cmd": None}
+            except OSError as exc:
+                return {"ok": False,
+                        "msg": f"checker 无法读取: {exc}"[:2000],
+                        "cmd": None}
+        return {"ok": True, "msg": "", "cmd": [sys.executable, checker["path"]]}
+
+    # -I <题目目录>：让把 testlib.h 放在题目目录里的标准 testlib checker 能直接编译。
+    # 不往 qwoi 仓库里复制 testlib.h（许可证原因）。
+    cmd = [
+        kind["compiler"],
+        "-O2",
+        kind["std"],
+        "-pipe",
+        "-I", os.path.realpath(problem_dir),
+        "-o", binary,
+        checker["path"],
+    ]
+    try:
+        r = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=compile_tle,
+            cwd=workdir,
+            env=_clean_env(workdir, for_compile=True),
+        )
+        if r.returncode != 0:
+            msg = r.stderr.decode("utf-8", "ignore")[:2000]
+            if not msg.strip():
+                msg = r.stdout.decode("utf-8", "ignore")[:2000]
+            return {"ok": False, "msg": f"checker 编译失败: {msg}",
+                    "cmd": None}
+        return {"ok": True, "msg": "", "cmd": [binary]}
+    except FileNotFoundError as e:
+        return {"ok": False, "msg": f"checker 编译失败: 编译器不存在: {e}",
+                "cmd": None}
+    except subprocess.TimeoutExpired:
+        return {"ok": False,
+                "msg": f"checker 编译失败: 编译超时（>{compile_tle}s）",
+                "cmd": None}
+    except Exception as e:
+        return {"ok": False, "msg": f"checker 编译失败: {e}"[:2000],
+                "cmd": None}
+
+
+def _checker_text(stdout: bytes, stderr: bytes, limit: int = None) -> str:
+    """合并 checker 的 stdout+stderr，decode 后 strip（limit 不为 None 时截断）。"""
+    parts = [p for p in (stdout or b"", stderr or b"") if p]
+    text = b"\n".join(parts).decode("utf-8", "replace").strip()
+    if limit is None:
+        return text
+    return text[:limit]
+
+
+def _parse_partial_points(text: str):
+    """从 checker 输出里解析部分分：先找 `points <数字>`，再退化为第一行第一个浮点数。"""
+    m = _POINTS_RE.search(text)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    first_line = text.splitlines()[0] if text.strip() else ""
+    m = _FIRST_NUM_RE.search(first_line)
+    if m:
+        try:
+            return float(m.group(0))
+        except ValueError:
+            return None
+    return None
+
+
+def run_checker(cmd, input_path: str, out_path: str, ans_path: str,
+                workdir: str, tle_ms: int, max_score: float) -> dict:
+    """运行 checker，返回 {verdict, score, msg, ie}。
+
+    调用协议与 testlib 一致：
+        <checker> <input> <选手输出> <答案>
+    退出码语义：
+        0 → AC（得分 = 单点满分）
+        1 → WA
+        2 → WA（格式错误；qwoi 没有 PE，仍记 WA，消息保留 checker 输出）
+        7 → 部分分（从 stdout+stderr 解析 points，clamp 到 [0, 单点满分]）
+        其他 / 被信号杀死 / 超时 → IE（checker 自身故障）
+    """
+    try:
+        r = subprocess.run(
+            list(cmd) + [input_path, out_path, ans_path],
+            capture_output=True,
+            timeout=tle_ms / 1000.0,
+            cwd=workdir,
+            env=_clean_env(workdir, for_compile=False),
+        )
+    except subprocess.TimeoutExpired as e:
+        text = _checker_text(e.stdout, e.stderr)
+        msg = f"checker 执行超时（>{tle_ms}ms）"
+        if text:
+            msg = f"{msg}: {text}"
+        return {"verdict": "IE", "score": 0.0,
+                "msg": msg[:_CHECKER_MSG_LIMIT], "ie": True}
+    except FileNotFoundError as e:
+        return {"verdict": "IE", "score": 0.0,
+                "msg": f"checker 无法执行: {e}"[:_CHECKER_MSG_LIMIT], "ie": True}
+    except Exception as e:
+        return {"verdict": "IE", "score": 0.0,
+                "msg": f"checker 运行异常: {e}"[:_CHECKER_MSG_LIMIT], "ie": True}
+
+    # 解析 points 要看完整输出（消息本身可能被截断到 500 字符）
+    full_text = _checker_text(r.stdout, r.stderr)
+    text = full_text[:_CHECKER_MSG_LIMIT]
+    rc = r.returncode
+
+    if rc < 0:
+        msg = f"checker 被信号终止（signal {-rc}）"
+        if text:
+            msg = f"{msg}: {text}"
+        return {"verdict": "IE", "score": 0.0,
+                "msg": msg[:_CHECKER_MSG_LIMIT], "ie": True}
+    if rc == 0:
+        return {"verdict": "AC", "score": max_score, "msg": text, "ie": False}
+    if rc in (1, 2):
+        return {"verdict": "WA", "score": 0.0, "msg": text, "ie": False}
+    if rc == 7:
+        pts = _parse_partial_points(full_text)
+        if pts is None:
+            msg = "checker 返回 7（部分分）但无法解析 points"
+            if text:
+                msg = f"{msg}: {text}"
+            return {"verdict": "IE", "score": 0.0,
+                    "msg": msg[:_CHECKER_MSG_LIMIT], "ie": True}
+        pts = min(max(pts, 0.0), max_score)
+        if pts >= max_score - 1e-9:
+            return {"verdict": "AC", "score": max_score, "msg": text,
+                    "ie": False}
+        return {"verdict": "WA", "score": pts, "msg": text, "ie": False}
+
+    msg = f"checker 异常退出（exit={rc}）"
+    if text:
+        msg = f"{msg}: {text}"
+    return {"verdict": "IE", "score": 0.0,
+            "msg": msg[:_CHECKER_MSG_LIMIT], "ie": True}
+
+
+def judge_with_checker(cmd, test_name: str, in_path: str, ans_path: str,
+                       raw_out: bytes, workdir: str, tle_ms: int,
+                       max_score: float) -> dict:
+    """把选手输出原样落盘后调用 checker。"""
+    out_copy = os.path.join(workdir, f"checker-out-{test_name}.txt")
+    try:
+        # 必须按字节写：解码再写会把非 UTF-8 字节替换掉，checker 看到的就是另一份输出
+        with open(out_copy, "wb") as f:
+            f.write(raw_out)
+    except OSError as e:
+        return {"verdict": "IE", "score": 0.0,
+                "msg": f"checker 无法准备选手输出: {e}"[:_CHECKER_MSG_LIMIT],
+                "ie": True}
+
+    use_ans = ans_path
+    if not os.path.exists(ans_path):
+        use_ans = os.path.join(workdir, "checker-ans-empty.txt")
+        if not os.path.exists(use_ans):
+            try:
+                open(use_ans, "wb").close()
+            except OSError as e:
+                return {"verdict": "IE", "score": 0.0,
+                        "msg": f"checker 无法准备答案文件: {e}"[:_CHECKER_MSG_LIMIT],
+                        "ie": True}
+
+    return run_checker(cmd, in_path, out_copy, use_ans, workdir,
+                       tle_ms, max_score)
+
+
 # ==================== 运行 ====================
 def _looks_like_oom(stderr: bytes) -> bool:
     """判断进程是否因内存上限而失败（RLIMIT_AS 不会触发 SIGKILL）"""
@@ -795,6 +1105,24 @@ def run_one(
 
 
 # ==================== 主评测流程 ====================
+def _task_dir_candidates(problems_dir: str, lang: str, task: str) -> list:
+    """题目目录候选（按优先级、去重保序）。
+
+    1. problems/<lang>/<task>
+    2. problems/<alias>/<task>（见 lang_spec.LANG_DIR_ALIASES，如 cpp14 → cpp）
+    3. problems/<task>（多语言共用测试数据）
+    """
+    candidates = [os.path.join(problems_dir, lang, task)]
+    for alias in LANG_DIR_ALIASES.get(lang, ()):
+        cand = os.path.join(problems_dir, alias, task)
+        if cand not in candidates:
+            candidates.append(cand)
+    shared = os.path.join(problems_dir, task)
+    if shared not in candidates:
+        candidates.append(shared)
+    return candidates
+
+
 def judge(
     lang: str,
     task: str,
@@ -821,6 +1149,7 @@ def judge(
         "network_disabled": False,
         "warnings": [],
         "limits": {},
+        "checker": {},
         "subtasks": [],
         "subtask_mode": DEFAULT_SUBTASK_MODE,
         "io": DEFAULT_IO,
@@ -848,16 +1177,15 @@ def judge(
         _write_result(result, out_path)
         return
 
-    # 题目目录：优先 problems/<lang>/<task>，没有再退回 problems/<task>（多语言共用测试数据）
-    lang_task_dir = os.path.join(problems_dir, lang, task)
-    shared_task_dir = os.path.join(problems_dir, task)
-    if os.path.isdir(lang_task_dir):
-        task_dir = lang_task_dir
-    elif os.path.isdir(shared_task_dir):
-        task_dir = shared_task_dir
-    else:
+    # 题目目录：problems/<lang>/<task> → 语言别名目录（如 cpp14 → cpp）
+    #  → problems/<task>（多语言共用测试数据）
+    task_candidates = _task_dir_candidates(problems_dir, lang, task)
+    task_dir = next(
+        (d for d in task_candidates if os.path.isdir(d)), None)
+    if task_dir is None:
         result["verdict"] = "IE"
-        result["compile_msg"] = f"题目目录不存在: {lang_task_dir}"
+        result["compile_msg"] = (
+            "题目目录不存在，已尝试: " + " / ".join(str(d) for d in task_candidates))
         _write_result(result, out_path)
         return
     result["problem_dir"] = task_dir
@@ -880,6 +1208,28 @@ def judge(
         "nproc": nproc,
         "compare": compare_mode,
     }
+
+    # SPJ / 自定义 checker：路径与类型先校验（配置错误尽早暴露，别浪费一次编译）
+    checker_rel = meta.get("checker") or ""
+    checker_tle_ms = meta["checker_tle_ms"]
+    checker_compile_tle = (meta["checker_compile_tle"]
+                           if meta["checker_compile_tle"] is not None
+                           else compile_tle)
+    checker_info = None
+    checker_cmd = None
+    if checker_rel:
+        result["limits"]["checker"] = checker_rel
+        checker_info = inspect_checker(task_dir, checker_rel)
+        result["checker"] = {
+            "path": checker_rel,
+            "type": checker_info.get("type", ""),
+            "tle_ms": checker_tle_ms,
+        }
+        if not checker_info["ok"]:
+            result["verdict"] = "IE"
+            result["compile_msg"] = checker_info["msg"]
+            _write_result(result, out_path)
+            return
 
     # I/O 模式与赛制
     io_mode = meta["io"]
@@ -921,6 +1271,18 @@ def judge(
             result["compile_msg"] = compile_result["msg"]
             _write_result(result, out_path)
             return
+
+        # 编译 / 准备 checker：选手代码编译成功之后、跑测试点之前，同一评测只做一次。
+        # 不套 unshare（checker 是题库作者提供的可信代码，且 testlib 不需要网络）。
+        if checker_info is not None and checker_info["ok"]:
+            checker_build = compile_checker(
+                checker_info, task_dir, workdir, checker_compile_tle)
+            if not checker_build["ok"]:
+                result["verdict"] = "IE"
+                result["compile_msg"] = checker_build["msg"]
+                _write_result(result, out_path)
+                return
+            checker_cmd = checker_build["cmd"]
 
         # 查找测试用例
         tests_dir = os.path.join(task_dir, "tests")
@@ -975,6 +1337,7 @@ def judge(
         max_time = 0
         max_mem = 0
         raw_total = 0.0
+        checker_partial_warned = False
 
         for test_name in test_files:
             in_path = os.path.join(tests_dir, f"{test_name}.in")
@@ -984,10 +1347,11 @@ def judge(
             with open(in_path, "rb") as f:
                 stdin_data = f.read()
 
-            # 读取期望输出（不存在则视为空答案）
-            # 用二进制读 + 宽松解码：非 UTF-8 的答案（如 GBK）不会让整个评测崩溃
+            # 有 checker 时答案文件直接交给 checker，不再解码参与 compare。
+            # 无 checker 时：读取期望输出（不存在则视为空答案）；
+            # 用二进制读 + 宽松解码：非 UTF-8 的答案（如 GBK）不会让整个评测崩溃。
             want = ""
-            if os.path.exists(ans_path):
+            if checker_cmd is None and os.path.exists(ans_path):
                 with open(ans_path, "rb") as f:
                     raw_ans = f.read()
                 try:
@@ -1025,22 +1389,47 @@ def judge(
 
             test_verdict = run_result["verdict"]
             test_score = 0.0
+            checker_msg = ""
+            checker_ie = False
 
             if test_verdict == "OK":
-                # replace 而非 ignore：非法字节必须留下痕迹，否则会被吞成空串而误判 AC
-                raw_out = run_result["stdout"]
-                try:
-                    got = raw_out.decode("utf-8")
-                except UnicodeDecodeError:
-                    got = raw_out.decode("utf-8", "replace")
-                    result["warnings"].append(
-                        f"用例 {test_name} 的输出含非 UTF-8 字节，已按替换字符比较"
-                    )
-                if compare_output(got, want, compare_mode):
-                    test_verdict = "AC"
-                    test_score = per_test_score
+                if checker_cmd is not None:
+                    # 有 checker 时忽略 compare：退出码 0 一个点满分，
+                    # 1/2 是 WA，7 是部分分，其余是 checker 自身故障（IE）
+                    checker_result = judge_with_checker(
+                        checker_cmd, test_name, in_path, ans_path,
+                        run_result["stdout"], workdir, checker_tle_ms,
+                        per_test_score)
+                    test_verdict = checker_result["verdict"]
+                    checker_msg = checker_result["msg"]
+                    if checker_result["ie"]:
+                        checker_ie = True
+                    else:
+                        test_score = checker_result["score"]
+                        if (subtasks and test_verdict == "WA"
+                                and test_score > 0):
+                            # 子任务按 AC 点计数，部分分没法折算成比例
+                            test_score = 0.0
+                            if not checker_partial_warned:
+                                result["warnings"].append(
+                                    "SPJ 部分分在子任务模式下不生效"
+                                    "（已按 0 分处理）")
+                                checker_partial_warned = True
                 else:
-                    test_verdict = "WA"
+                    # replace 而非 ignore：非法字节必须留下痕迹，否则会被吞成空串而误判 AC
+                    raw_out = run_result["stdout"]
+                    try:
+                        got = raw_out.decode("utf-8")
+                    except UnicodeDecodeError:
+                        got = raw_out.decode("utf-8", "replace")
+                        result["warnings"].append(
+                            f"用例 {test_name} 的输出含非 UTF-8 字节，已按替换字符比较"
+                        )
+                    if compare_output(got, want, compare_mode):
+                        test_verdict = "AC"
+                        test_score = per_test_score
+                    else:
+                        test_verdict = "WA"
             # TLE / MLE / RE / IE 直接沿用
 
             test_verdicts[test_name] = test_verdict
@@ -1055,9 +1444,17 @@ def judge(
             }
             if subtasks:
                 entry["subtask"] = subtask_of.get(test_name)
+            # checker 模式下非 AC 的测试点带上 checker 输出（AC 点不写，避免结果膨胀）
+            if checker_cmd is not None and test_verdict != "AC":
+                entry["checker_msg"] = checker_msg
             result["tests"].append(entry)
             raw_total += test_score
 
+            # checker 自身故障（IE）：该点判 IE 后不再跑后续点
+            if checker_ie:
+                result["warnings"].append(
+                    f"用例 {test_name}: checker 故障（IE），已停止后续用例")
+                break
             # ACM 赛制：遇到第一个非 AC 即停；OI 赛制：跑满全部测试点
             if test_verdict != "AC" and stop_on_first:
                 break
